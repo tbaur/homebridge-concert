@@ -8,6 +8,9 @@
 import type { API, Logging, PlatformAccessory } from 'homebridge'
 
 import { ConcertClient } from '../../src/api/client'
+import type { ExchangeResult } from '../../src/api/client'
+import { ConcertSignals } from '../../src/concert-signals'
+import { PagerDutySignals } from '../../src/pagerduty-signals'
 import ConcertPlatform from '../../src/platform'
 import type { ConcertPlatformConfig } from '../../src/types'
 
@@ -814,5 +817,157 @@ describe('ConcertPlatform', () => {
     api.emit('shutdown')
 
     expect(close).toHaveBeenCalled()
+  })
+
+  it('reads power for a zone that has presets but no power switch', async () => {
+    const api = createMockApi()
+    const log = createLog()
+    new ConcertPlatform(log, validConfig({
+      accessories: [
+        { type: 'power', name: 'Main Power', zone: 1 },
+        { type: 'volumePreset', name: 'Zone 2 Volume', zone: 2, volume: 30 },
+      ],
+    }), api)
+    api.emit('didFinishLaunching')
+    await settleRefresh()
+
+    // Zone 1 through its switch, zone 2 through the check. Without the check a
+    // zone 2 preset cannot tell standby from a failed query.
+    expect(ConcertClient.prototype.getPowerState).toHaveBeenCalledWith(1)
+    expect(ConcertClient.prototype.getPowerState).toHaveBeenCalledWith(2)
+    api.emit('shutdown')
+  })
+
+  it('reads power for a presets-only config', async () => {
+    const api = createMockApi()
+    const log = createLog()
+    new ConcertPlatform(log, validConfig({
+      accessories: [
+        { type: 'volumePreset', name: 'Volume 40', zone: 1, volume: 40 },
+        { type: 'sourcePreset', name: 'CD', zone: 1, source: 'CD' },
+      ],
+    }), api)
+    api.emit('didFinishLaunching')
+    await settleRefresh()
+
+    expect(ConcertClient.prototype.getPowerState).toHaveBeenCalledTimes(1)
+    expect(ConcertClient.prototype.getPowerState).toHaveBeenCalledWith(1)
+    api.emit('shutdown')
+  })
+
+  it('does not add a power check for a zone that has a power switch', async () => {
+    const api = createMockApi()
+    const log = createLog()
+    new ConcertPlatform(log, validConfig({
+      accessories: [
+        { type: 'power', name: 'Power', zone: 1 },
+        { type: 'volumePreset', name: 'Volume 40', zone: 1, volume: 40 },
+      ],
+    }), api)
+    api.emit('didFinishLaunching')
+    await settleRefresh()
+
+    expect(ConcertClient.prototype.getPowerState).toHaveBeenCalledTimes(1)
+    api.emit('shutdown')
+  })
+
+  it('keeps a failed power check out of the warning log', async () => {
+    const api = createMockApi()
+    const log = createLog()
+    jest.spyOn(ConcertClient.prototype, 'getPowerState').mockRejectedValue(new Error('no reply'))
+    new ConcertPlatform(log, validConfig({
+      accessories: [{ type: 'volumePreset', name: 'Volume 40', zone: 1, volume: 40 }],
+    }), api)
+    api.emit('didFinishLaunching')
+    await settleRefresh()
+
+    // The preset's own poll reports the receiver; the check only feeds it.
+    expect(log.debug).toHaveBeenCalledWith('Zone 1 power check failed: no reply')
+    expect(log.error).not.toHaveBeenCalled()
+    expect(ConcertClient.prototype.getVolume).toHaveBeenCalled()
+    api.emit('shutdown')
+  })
+
+  it('starts only the first Concert platform on one Homebridge', () => {
+    const api = createMockApi()
+    const log = createLog()
+    const secondLog = createLog()
+    new ConcertPlatform(log, validConfig(), api)
+    new ConcertPlatform(secondLog, validConfig({ name: 'Second' }), api)
+
+    // Identity no longer includes the address, so a second block would collide
+    // on every UUID. It must not touch the first platform's accessories either.
+    expect(secondLog.error).toHaveBeenCalledWith(
+      expect.stringContaining('Only one Concert platform is supported per Homebridge'),
+    )
+    expect(api.on).toHaveBeenCalledTimes(2)
+    api.emit('didFinishLaunching')
+    expect(api.registerPlatformAccessories).toHaveBeenCalledTimes(1)
+    api.emit('shutdown')
+  })
+
+  it('escapes cached names before logging them', () => {
+    const api = createMockApi()
+    const log = createLog()
+    const platform = new ConcertPlatform(log, validConfig({
+      host: '192.0.2.20',
+      accessories: [{ type: 'power', name: 'Theater', zone: 1 }],
+    }), api)
+    const cached = {
+      UUID: api.hap.uuid.generate('concert-z1:power'),
+      displayName: 'Old\nforged line',
+      context: { kind: 'power', zone: 1, host: '192.0.2.10', port: 50_000 },
+      updateDisplayName: undefined as ((name: string) => void) | undefined,
+      getService: jest.fn(() => ({
+        setCharacteristic: jest.fn().mockReturnThis(),
+        getCharacteristic: jest.fn().mockReturnValue({
+          onGet: jest.fn().mockReturnThis(),
+          onSet: jest.fn().mockReturnThis(),
+        }),
+        updateCharacteristic: jest.fn(),
+      })),
+      addService: jest.fn(),
+      on: jest.fn(),
+    }
+    cached.updateDisplayName = (name: string) => {
+      cached.displayName = name
+    }
+    platform.configureAccessory(cached as unknown as PlatformAccessory)
+    api.emit('didFinishLaunching')
+
+    // The cache is outside our control; a newline in it must not forge a line.
+    expect(log.info).toHaveBeenCalledWith(
+      'Old�forged line: receiver address changed 192.0.2.10:50000 → 192.0.2.20:50000',
+    )
+    expect(log.info).toHaveBeenCalledWith('Renamed accessory "Old�forged line" → "Theater"')
+    api.emit('shutdown')
+  })
+
+  it('feeds client exchanges into the PagerDuty signal', async () => {
+    const noteReply = jest.spyOn(ConcertSignals.prototype, 'noteReply').mockImplementation(() => undefined)
+    const noteUnreachable = jest.spyOn(ConcertSignals.prototype, 'noteUnreachable')
+      .mockImplementation(() => undefined)
+    jest.spyOn(PagerDutySignals.prototype, 'close').mockImplementation(() => undefined)
+    // Stand in for the receiver: report through the client's own hook, the way
+    // a real exchange does, so the platform's wiring is what is under test.
+    jest.spyOn(ConcertClient.prototype, 'getPowerState').mockImplementation(function (
+      this: ConcertClient,
+    ) {
+      const { onExchange } = this as unknown as { onExchange?: (result: ExchangeResult) => void }
+      // Different counts, so swapped branches in the wiring cannot pass.
+      onExchange?.('reply')
+      onExchange?.('reply')
+      onExchange?.('unreachable')
+      return Promise.resolve(true)
+    })
+    const api = Object.assign(createMockApi(), { user: { storagePath: () => 'hb-storage' } })
+    const log = createLog()
+    new ConcertPlatform(log, validConfig({ options: { pagerdutySignals: true } }), api)
+    api.emit('didFinishLaunching')
+    await settleRefresh()
+
+    expect(noteReply).toHaveBeenCalledTimes(2)
+    expect(noteUnreachable).toHaveBeenCalledTimes(1)
+    api.emit('shutdown')
   })
 })

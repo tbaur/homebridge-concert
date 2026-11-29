@@ -40,12 +40,15 @@ class SourcePresetAccessory extends preset_accessory_1.PresetSwitchAccessory {
     get presetKind() {
         return 'source';
     }
-    async applyPresetNow(timeoutMs) {
-        await this.client.setSource(this.targetSource, this.zone, { timeoutMs });
+    beginPresetWrite() {
+        return this.client.beginWrite('source', this.zone);
     }
-    async applyPresetWhenReady() {
+    async applyPresetNow(timeoutMs, intent) {
+        await this.client.setSource(this.targetSource, this.zone, { timeoutMs, intent });
+    }
+    async applyPresetWhenReady(intent) {
         // Retries politely while the XR finishes waking so Shortcuts need no Wait.
-        await this.client.setSourceWhenReady(this.targetSource, this.zone);
+        await this.client.setSourceWhenReady(this.targetSource, this.zone, { intent });
     }
     async observeState() {
         const current = await this.client.getSource(this.zone);

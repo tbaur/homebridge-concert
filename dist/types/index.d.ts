@@ -28,7 +28,13 @@ export type AccessoryKind = 'power' | 'volumePreset' | 'sourcePreset';
  * because these narrow from `unknown`.
  */
 export declare function isAccessoryKind(value: unknown): value is AccessoryKind;
-/** One entry in the platform `accessories` array. */
+/**
+ * One entry in the platform `accessories` array, as documented for users.
+ *
+ * Describes the shape only. `validateConfig` reads `config.json` as unknown
+ * data and is what decides which fields count, so a field added here does
+ * nothing until the validator reads it.
+ */
 export interface ConcertAccessoryConfig {
     /** HomeKit accessory kind. */
     type: AccessoryKind;
@@ -50,6 +56,9 @@ export interface ConcertAccessoryConfig {
 /**
  * The full plugin configuration block as it appears in the Homebridge
  * `config.json` platforms array.
+ *
+ * Like {@link ConcertAccessoryConfig}, this documents the shape; the plugin
+ * itself uses the `ValidatedConfig` that `validateConfig` returns.
  */
 export interface ConcertPlatformConfig extends PlatformConfig {
     /** Hostname or IP address of the AudioControl Concert receiver. */
@@ -70,16 +79,28 @@ export interface ConcertPlatformConfig extends PlatformConfig {
         pagerdutySignals?: boolean;
     };
 }
-/** A validated accessory ready for UUID generation and handler construction. */
-export interface ResolvedAccessory {
-    kind: AccessoryKind;
+/** Fields every validated accessory has. */
+interface ResolvedAccessoryBase {
+    /** HomeKit display name, trimmed. */
     name: string;
+    /** Zone 1 (main) or 2. */
     zone: number;
-    /** Present when `kind` is `volumePreset`. */
-    volume?: number;
-    /** Present when `kind` is `sourcePreset`. */
-    source?: SourceId;
 }
+/**
+ * A validated accessory ready for UUID generation and handler construction.
+ *
+ * A union keyed on `kind`, so a volume preset always has its level and a source
+ * preset always has its input, and code that switches on `kind` gets them typed.
+ */
+export type ResolvedAccessory = (ResolvedAccessoryBase & {
+    kind: 'power';
+}) | (ResolvedAccessoryBase & {
+    kind: 'volumePreset';
+    volume: number;
+}) | (ResolvedAccessoryBase & {
+    kind: 'sourcePreset';
+    source: SourceId;
+});
 /**
  * Persisted accessory context for a configured receiver switch.
  *
@@ -99,8 +120,11 @@ export interface AccessoryContext {
     serialNumber: string;
     /** Present when `kind` is `volumePreset`. */
     volume?: number;
-    /** Present when `kind` is `sourcePreset`. */
-    source?: SourceId;
+    /**
+     * Present when `kind` is `sourcePreset`. Kept as the string the cache holds;
+     * the source preset handler resolves it and rejects one it does not know.
+     */
+    source?: string;
     /**
      * True when this accessory's UUID predates the current identity scheme.
      *
@@ -123,4 +147,5 @@ export type RefreshReason = 'poll' | 'post-set';
 export interface RefreshableAccessory {
     refresh(reason?: RefreshReason): Promise<void>;
 }
+export {};
 //# sourceMappingURL=index.d.ts.map

@@ -11,6 +11,7 @@
 
 import type { CharacteristicValue, PlatformAccessory, Service } from 'homebridge'
 
+import { ClientClosedError, SupersededError } from '../errors'
 import {
   MANUFACTURER,
   POLL_FAILURES_BEFORE_UNKNOWN,
@@ -56,6 +57,11 @@ export abstract class SwitchAccessory implements RefreshableAccessory {
   private lastPollFailureWarnAt = 0
   /** A set that outlived its HomeKit write and is still completing. */
   private backgroundSet?: Promise<void>
+  /**
+   * The value that background set will produce, and the set it belongs to.
+   * HomeKit was told the write succeeded, so reads report this until it lands.
+   */
+  private pendingTarget?: { generation: number; on: boolean }
   /**
    * Bumped only by HomeKit sets. A refresh that started before a set must not
    * overwrite that set; a set is only discarded by a newer set.
@@ -245,6 +251,21 @@ export abstract class SwitchAccessory implements RefreshableAccessory {
       }
       onApplied()
     } catch (error) {
+      if (error instanceof SupersededError) {
+        this.platform.log.debug(`${this.displayName}: write replaced by a newer one`)
+        // A newer write on this switch settles the value itself. A write on
+        // another switch does not, and HAP is about to store the value that was
+        // tapped here, so put back what the receiver actually holds.
+        if (mySet === this.setGeneration) {
+          this.snapCharacteristic(this.isOn)
+        }
+        return
+      }
+      if (error instanceof ClientClosedError) {
+        // Homebridge is shutting down; this is not a fault worth an error line.
+        this.platform.log.debug(`${this.displayName}: set stopped: ${describeError(error)}`)
+        throw this.hapError(error)
+      }
       this.platform.log.error(`${this.displayName}: set failed: ${describeError(error)}`)
       this.platform.log.debug(describeErrorStack(error))
       // Revert the characteristic so HomeKit does not show a lying state. HAP
@@ -296,9 +317,13 @@ export abstract class SwitchAccessory implements RefreshableAccessory {
    * own grace period and discards whatever the handler eventually returns, so a
    * receiver that needs ~20s to wake can never be waited out inside the write.
    * The write is acknowledged and the real outcome pushed to HomeKit when known.
+   *
+   * @param target - The On value the set will produce, reported to HomeKit
+   *   reads until the set finishes
    */
   protected completeInBackground(
     describe: string,
+    target: boolean,
     run: () => Promise<void>,
     onApplied: () => void,
   ): void {
@@ -311,6 +336,17 @@ export abstract class SwitchAccessory implements RefreshableAccessory {
         }
       } catch (error) {
         if (mySet !== this.setGeneration) {
+          return
+        }
+        if (error instanceof SupersededError) {
+          // Another switch's write replaced this one. HomeKit still shows the
+          // value that was tapped here, so put back the real one.
+          this.platform.log.debug(`${this.displayName}: ${describe} replaced by a newer write`)
+          this.pushCharacteristic(this.isOn)
+          return
+        }
+        if (error instanceof ClientClosedError) {
+          this.platform.log.debug(`${this.displayName}: ${describe} stopped: ${describeError(error)}`)
           return
         }
         this.platform.log.error(
@@ -333,12 +369,20 @@ export abstract class SwitchAccessory implements RefreshableAccessory {
       .finally(() => {
         if (this.backgroundSet === pending) {
           this.backgroundSet = undefined
+          this.pendingTarget = undefined
         }
       })
     this.backgroundSet = pending
+    this.pendingTarget = { generation: mySet, on: target }
   }
 
   private handleGetOn(): CharacteristicValue {
+    // HomeKit was told this write succeeded. Answering a read with the old
+    // value would flip the tile back, and a Shortcut would act on it.
+    const pending = this.pendingTarget
+    if (pending !== undefined && pending.generation === this.setGeneration) {
+      return pending.on
+    }
     if (!this.hasObservedState) {
       // Reporting "No Response" beats answering with a fabricated Off that an
       // automation might act on before the first poll completes.

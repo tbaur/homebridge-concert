@@ -9,40 +9,46 @@
 
 import type { PlatformAccessory } from 'homebridge'
 
-import { DEFAULT_MODEL } from '../settings'
+import { DEFAULT_CONTROL_PORT, DEFAULT_MODEL } from '../settings'
 import { isAccessoryKind } from '../types'
 import type { AccessoryContext } from '../types'
+import { forLog, isRecord } from './validators'
 
 /**
- * Read an accessory's context, checking the fields the handlers depend on.
+ * Read an accessory's context, checking every field the handlers depend on.
  *
- * `PlatformAccessory.context` is `any`-shaped data deserialized from Homebridge's
- * on-disk cache, so it can predate the running plugin version. Asserting the
- * type instead of checking it let a cache without `zone` silently fall back to
- * zone 1, quietly pointing a zone-2 accessory at the main zone.
+ * `PlatformAccessory.context` is data deserialized from Homebridge's on-disk
+ * cache, so it can predate the running plugin version. It is narrowed field by
+ * field rather than cast: asserting the type let a cache without `zone`
+ * silently fall back to zone 1, quietly pointing a zone-2 accessory at the
+ * main zone.
  *
- * @throws {Error} when a required field is missing or malformed
+ * @throws {Error} when `kind` or `zone` is missing or malformed
  */
 export function parseAccessoryContext(accessory: PlatformAccessory): AccessoryContext {
-  const context = accessory.context as Partial<AccessoryContext> | undefined
-  const label = accessory.displayName
+  const raw: unknown = accessory.context
+  const label = forLog(accessory.displayName)
 
-  if (!context || typeof context !== 'object') {
+  if (!isRecord(raw)) {
     throw new Error(`${label}: accessory context is missing`)
   }
-  if (!isAccessoryKind(context.kind)) {
-    throw new Error(`${label}: accessory context has unknown kind "${String(context.kind)}"`)
+  const { kind, zone } = raw
+  if (!isAccessoryKind(kind)) {
+    throw new Error(`${label}: accessory context has unknown kind "${forLog(kind)}"`)
   }
-  if (context.zone !== 1 && context.zone !== 2) {
-    throw new Error(`${label}: accessory context has invalid zone "${String(context.zone)}"`)
+  if (zone !== 1 && zone !== 2) {
+    throw new Error(`${label}: accessory context has invalid zone "${forLog(zone)}"`)
   }
 
   return {
-    ...context,
-    kind: context.kind,
-    zone: context.zone,
-    model: typeof context.model === 'string' && context.model.length > 0
-      ? context.model
-      : DEFAULT_MODEL,
-  } as AccessoryContext
+    kind,
+    zone,
+    host: typeof raw.host === 'string' ? raw.host : '',
+    port: typeof raw.port === 'number' ? raw.port : DEFAULT_CONTROL_PORT,
+    model: typeof raw.model === 'string' && raw.model.length > 0 ? raw.model : DEFAULT_MODEL,
+    serialNumber: typeof raw.serialNumber === 'string' ? raw.serialNumber : '',
+    volume: typeof raw.volume === 'number' ? raw.volume : undefined,
+    source: typeof raw.source === 'string' ? raw.source : undefined,
+    adoptedLegacyUuid: raw.adoptedLegacyUuid === true,
+  }
 }

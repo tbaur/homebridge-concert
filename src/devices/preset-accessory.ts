@@ -11,7 +11,7 @@
 
 import type { CharacteristicValue } from 'homebridge'
 
-import { isReceiverNotReadyError } from '../api'
+import { isReceiverNotReadyError, type WriteIntent } from '../api'
 import {
   HOMEKIT_WRITE_BUDGET_MS,
   WAKE_NOT_READY_LOG_AFTER_MS,
@@ -25,9 +25,15 @@ import { SwitchAccessory } from './switch-accessory'
  * Off carries no instruction — it only means "not at this preset" — so a HomeKit
  * Off write snaps the characteristic back instead of changing the receiver.
  */
+/** An On write in progress, and the intent it claimed once it started. */
+interface InFlightSet {
+  done: Promise<void>
+  intent?: WriteIntent
+}
+
 export abstract class PresetSwitchAccessory extends SwitchAccessory {
   /** In-flight On write so HomeKit write storms share one command. */
-  private setInFlight?: Promise<void>
+  private setInFlight?: InFlightSet
 
   /** Pending “still not ready” info log; cleared if the wake finishes first. */
   private wakeNotReadyLogTimer?: ReturnType<typeof setTimeout>
@@ -38,11 +44,19 @@ export abstract class PresetSwitchAccessory extends SwitchAccessory {
   /** What this preset polls (`volume`, `source`), used in skip logs. */
   protected abstract get presetKind(): string
 
+  /**
+   * Start a write of this preset's kind on its zone.
+   *
+   * Any other preset of the same kind on the zone is superseded, so two scenes
+   * fired during a cold boot end on the one fired last.
+   */
+  protected abstract beginPresetWrite(): WriteIntent
+
   /** One bounded attempt, sized to answer inside HAP's write budget. */
-  protected abstract applyPresetNow(timeoutMs: number): Promise<void>
+  protected abstract applyPresetNow(timeoutMs: number, intent: WriteIntent): Promise<void>
 
   /** Apply the preset, waiting out a cold wake. May run far longer than a write. */
-  protected abstract applyPresetWhenReady(): Promise<void>
+  protected abstract applyPresetWhenReady(intent: WriteIntent): Promise<void>
 
   /**
    * Set On applies the preset; set Off is a no-op.
@@ -62,23 +76,39 @@ export abstract class PresetSwitchAccessory extends SwitchAccessory {
     // target" would silently drop the write when someone has since changed the
     // level or input at the front panel.
     if (this.isOn && this.isStateFresh()) {
+      // Nothing to send, but this is still the newest tap: claim it so another
+      // preset of this kind still retrying on the zone stops and cannot land.
+      this.beginPresetWrite()
       this.snapCharacteristic(true)
       return
     }
 
-    if (this.setInFlight) {
-      return this.setInFlight
+    // Join a write already under way, unless another preset has replaced it
+    // since. Joining a replaced write would drop this tap along with it.
+    const inFlight = this.setInFlight
+    if (inFlight !== undefined && inFlight.intent?.isCurrent() !== false) {
+      return inFlight.done
     }
 
-    this.setInFlight = this.runSetOn().finally(() => {
-      this.setInFlight = undefined
+    const entry: InFlightSet = { done: Promise.resolve() }
+    entry.done = this.runSetOn(entry).finally(() => {
+      if (this.setInFlight === entry) {
+        this.setInFlight = undefined
+      }
     })
-    return this.setInFlight
+    this.setInFlight = entry
+    return entry.done
   }
 
-  private runSetOn(): Promise<void> {
+  private runSetOn(entry: InFlightSet): Promise<void> {
     return this.runTrackedSet(
-      () => this.attemptPreset(),
+      // Claimed inside the tracked set so a failure here still reaches HomeKit
+      // as a HAP status rather than escaping the write handler.
+      () => {
+        const intent = this.beginPresetWrite()
+        entry.intent = intent
+        return this.attemptPreset(intent)
+      },
       () => this.notePresetApplied(),
     )
   }
@@ -89,11 +119,11 @@ export abstract class PresetSwitchAccessory extends SwitchAccessory {
    *
    * @returns whether the preset is confirmed applied
    */
-  private async attemptPreset(): Promise<boolean> {
+  private async attemptPreset(intent: WriteIntent): Promise<boolean> {
     // A later write (success or another wake) must not inherit the old timer.
     this.clearWakeNotReadyLog()
     try {
-      await this.applyPresetNow(HOMEKIT_WRITE_BUDGET_MS)
+      await this.applyPresetNow(HOMEKIT_WRITE_BUDGET_MS, intent)
       return true
     } catch (error) {
       if (!isReceiverNotReadyError(error)) {
@@ -101,7 +131,9 @@ export abstract class PresetSwitchAccessory extends SwitchAccessory {
       }
       this.completeInBackground(
         `SET ${this.targetLabel}`,
-        () => this.applyPresetWhenReady(),
+        true,
+        // Same intent as the write, so a newer preset of this kind stops it.
+        () => this.applyPresetWhenReady(intent),
         () => this.notePresetApplied(),
       )
       this.scheduleWakeNotReadyLog()

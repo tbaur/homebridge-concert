@@ -27,7 +27,17 @@ class PowerAccessory extends switch_accessory_1.SwitchAccessory {
     /** Power the receiver on or put it into standby. */
     async handleSetOn(value) {
         const on = Boolean(value);
-        return this.runTrackedSet(() => this.attemptPower(on), () => this.notePowerApplied(on));
+        return this.runTrackedSet(() => {
+            // Claimed here, at the tap, so a confirm still running for an earlier
+            // tap cannot send its command after this one.
+            const intent = this.client.beginWrite('power', this.zone);
+            if (!on) {
+                // A volume or input still retrying on this zone can only fail once
+                // the zone is in standby, and would log that it did.
+                this.client.supersedeWrites(['volume', 'source'], this.zone);
+            }
+            return this.attemptPower(on, intent);
+        }, () => this.notePowerApplied(on));
     }
     /**
      * Try the RC5 command within HAP's write budget.
@@ -38,9 +48,9 @@ class PowerAccessory extends switch_accessory_1.SwitchAccessory {
      *
      * @returns whether the new power state is confirmed
      */
-    async attemptPower(on) {
+    async attemptPower(on, intent) {
         try {
-            await this.client.setPower(on, this.zone, { timeoutMs: settings_1.POWER_SET_TIMEOUT_MS });
+            await this.client.setPower(on, this.zone, { timeoutMs: settings_1.POWER_SET_TIMEOUT_MS, intent });
             return true;
         }
         catch (error) {
@@ -49,10 +59,11 @@ class PowerAccessory extends switch_accessory_1.SwitchAccessory {
             }
             const label = on ? this.onLabel : this.offLabel;
             this.platform.log.info(`${this.displayName}: confirming ${label} in the background`);
-            this.completeInBackground(label, 
+            this.completeInBackground(label, on, 
             // Bounded: while this is pending the switch skips its polls, so an
             // unbounded confirm would also decide how long HomeKit goes unpolled.
-            () => this.client.setPower(on, this.zone, { timeoutMs: settings_1.POWER_CONFIRM_TIMEOUT_MS }), () => this.notePowerApplied(on));
+            // Same intent as the write, so a later tap stops it.
+            () => this.client.setPower(on, this.zone, { timeoutMs: settings_1.POWER_CONFIRM_TIMEOUT_MS, intent }), () => this.notePowerApplied(on));
             return false;
         }
     }

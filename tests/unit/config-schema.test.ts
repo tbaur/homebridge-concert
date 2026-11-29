@@ -6,6 +6,7 @@
  */
 
 import schema from '../../config.schema.json'
+import { SOURCE_LABELS } from '../../src/api/sources'
 import { PLATFORM_NAME, PLUGIN_NAME } from '../../src/settings'
 
 describe('config.schema.json', () => {
@@ -34,7 +35,8 @@ describe('config.schema.json', () => {
       'volumePreset',
       'sourcePreset',
     ])
-    expect(accessories.items.properties.source.enum).toEqual(expect.arrayContaining(['CD', 'BD']))
+    // Exact, so adding an input to the catalog cannot leave the form behind.
+    expect(accessories.items.properties.source.enum).toEqual([...SOURCE_LABELS])
   })
 
   it('binds accessory form fields under accessories[] (not root name/type)', () => {
@@ -98,5 +100,17 @@ describe('config.schema.json', () => {
     // Keep the published package name and registerPlatform name in lockstep.
     const pkg = require('../../package.json') as { name: string }
     expect(pkg.name).toBe(PLUGIN_NAME)
+  })
+
+  it('offers exactly the catalog inputs in the source picker', () => {
+    const accessoriesForm = schema.layout.find(
+      (entry) => typeof entry === 'object' && entry !== null && 'key' in entry && entry.key === 'accessories',
+    ) as { items: Array<string | { key: string; titleMap?: Array<{ name: string; value: unknown }> }> }
+    const sourceField = accessoriesForm.items.find(
+      (item) => typeof item !== 'string' && item.key === 'accessories[].source',
+    )
+    const titleMap = typeof sourceField === 'object' ? sourceField.titleMap ?? [] : []
+    expect(titleMap.map((option) => option.value)).toEqual([...SOURCE_LABELS])
+    expect(titleMap.map((option) => option.name)).toEqual([...SOURCE_LABELS])
   })
 })

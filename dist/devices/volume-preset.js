@@ -33,12 +33,15 @@ class VolumePresetAccessory extends preset_accessory_1.PresetSwitchAccessory {
     get presetKind() {
         return 'volume';
     }
-    async applyPresetNow(timeoutMs) {
-        await this.client.setVolume(this.targetVolume, this.zone, { timeoutMs });
+    beginPresetWrite() {
+        return this.client.beginWrite('volume', this.zone);
     }
-    async applyPresetWhenReady() {
+    async applyPresetNow(timeoutMs, intent) {
+        await this.client.setVolume(this.targetVolume, this.zone, { timeoutMs, intent });
+    }
+    async applyPresetWhenReady(intent) {
         // Retries politely while the XR finishes waking so Shortcuts need no Wait.
-        await this.client.setVolumeWhenReady(this.targetVolume, this.zone);
+        await this.client.setVolumeWhenReady(this.targetVolume, this.zone, { intent });
     }
     async observeState() {
         const level = await this.client.getVolume(this.zone);

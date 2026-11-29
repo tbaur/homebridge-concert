@@ -79,6 +79,17 @@ jobs:
       - name: Build TypeScript
         run: npm run build
 
+      # npm gets a fresh build, but a git install uses the committed dist/.
+      # Tests is not a required check, so a drifted dist/ can reach main. Fail
+      # before publishing so npm and git installs never ship different code.
+      - name: Verify committed dist is in sync with src
+        run: |
+          if [ -n "$(git status --porcelain -- dist)" ]; then
+            echo "dist/ is dirty or has untracked files after build:"
+            git status --porcelain -- dist
+            exit 1
+          fi
+
       - name: Run linter
         run: npm run lint
 

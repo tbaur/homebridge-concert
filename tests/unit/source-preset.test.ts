@@ -13,6 +13,7 @@ import { ProtocolError } from '../../src/errors'
 import { HOMEKIT_WRITE_BUDGET_MS } from '../../src/settings'
 import type { ConcertClient } from '../../src/api'
 import type ConcertPlatform from '../../src/platform'
+import { writeIntentStubs } from './fake-client'
 
 const HAPStatus = {
   SERVICE_COMMUNICATION_FAILURE: -70402,
@@ -29,6 +30,7 @@ class FakeHapStatusError extends Error {
 /** Minimal client mock; tests override methods as needed. */
 function mockClient(overrides: Record<string, unknown> = {}): ConcertClient {
   return {
+    ...writeIntentStubs(),
     // The bounded foreground attempt; the wake retry runs in the background.
     setSource: jest.fn().mockResolvedValue(undefined),
     setSourceWhenReady: jest.fn().mockResolvedValue(undefined),
@@ -126,7 +128,7 @@ describe('SourcePresetAccessory', () => {
     expect(client.setSource).toHaveBeenCalledWith(
       'cd',
       1,
-      { timeoutMs: HOMEKIT_WRITE_BUDGET_MS },
+      { timeoutMs: HOMEKIT_WRITE_BUDGET_MS, intent: expect.objectContaining({ kind: 'source', zone: 1 }) },
     )
     expect(client.setSourceWhenReady).not.toHaveBeenCalled()
     expect(platform.log.info).toHaveBeenCalledWith('XR-8S CD: SET CD')
@@ -332,7 +334,7 @@ describe('SourcePresetAccessory', () => {
       'XR-8S CD: receiver is not ready (check power); '
       + 'retrying in the background for up to 60s',
     )
-    expect(client.setSourceWhenReady).toHaveBeenCalledWith('cd', 1)
+    expect(client.setSourceWhenReady).toHaveBeenCalledWith('cd', 1, { intent: expect.objectContaining({ kind: 'source', zone: 1 }) })
 
     await flushDeferredUpdates()
     expect(platform.log.info).toHaveBeenCalledWith('XR-8S CD: SET CD')

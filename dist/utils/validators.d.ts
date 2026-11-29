@@ -7,17 +7,35 @@
  * @fileoverview Configuration validation. Validates the Homebridge platform
  * config at startup so misconfiguration fails fast with an actionable message.
  */
-import type { ConcertPlatformConfig, ResolvedAccessory } from '../types';
+import type { ResolvedAccessory } from '../types';
+/** A platform config that passed validation, with every default applied. */
+export interface ValidatedConfig {
+    /** Platform name for the startup log. */
+    name: string;
+    /** Receiver address, trimmed. */
+    host: string;
+    port: number;
+    /** Model shown in HomeKit Accessory Information. */
+    model: string;
+    refreshRateSec: number;
+    pagerdutySignals: boolean;
+    accessories: ResolvedAccessory[];
+}
 /**
  * Outcome of validating the platform config.
  *
- * `errors` are fatal — the plugin cannot start. `warnings` are non-fatal — the
- * plugin starts but a value was missing/out of range and a default/clamp was applied.
+ * `errors` are fatal: the plugin cannot start. `warnings` are not: the plugin
+ * starts, but a value was missing or out of range and a default or clamp was
+ * applied.
  */
 export interface ConfigValidationResult {
     errors: string[];
     warnings: string[];
+    /** The usable config. Present only when `errors` is empty. */
+    config?: ValidatedConfig;
 }
+/** Narrow data from outside the program to a plain object whose fields are unknown. */
+export declare function isRecord(value: unknown): value is Record<string, unknown>;
 /**
  * Raised when accessory resolution fails. Keeps the individual messages so a
  * caller can report them separately instead of parsing one joined string.
@@ -47,29 +65,33 @@ export declare function isValidHost(value: string): boolean;
 /** Stable identity key used for duplicate detection and UUID generation. */
 export declare function accessoryIdentityKey(accessory: ResolvedAccessory): string;
 /**
- * Validate the platform config.
+ * Validate the platform config exactly as Homebridge read it.
+ *
+ * Takes `unknown` because nothing has checked `config.json` yet; every field is
+ * narrowed here before use. Returns the resolved config when there are no errors.
  *
  * Fatal: missing/invalid `host`, missing/invalid `accessories`.
- * Non-fatal: out-of-range `port` or `refreshRate` — those produce warnings and
- * fall back/clamp via the resolvers.
+ * Non-fatal: out-of-range `port` or `refreshRate`. Those produce warnings and
+ * fall back or clamp via the resolvers.
  */
-export declare function validateConfig(config: ConcertPlatformConfig | undefined): ConfigValidationResult;
+export declare function validateConfig(raw: unknown): ConfigValidationResult;
 /**
- * Resolve and validate accessories after `validateConfig` has reported no errors.
+ * Resolve and validate the `accessories` entries of a raw platform config.
  *
  * Zone defaults to 1 when omitted. An explicit zone other than 1 or 2 is fatal
- * and throws rather than being silently defaulted.
+ * and throws rather than being silently defaulted. {@link validateConfig}
+ * already returns these; this exists for callers that only need the entries.
  *
  * @throws {ConfigValidationError} when any entry fails to resolve
  */
-export declare function resolveAccessories(config: ConcertPlatformConfig): ResolvedAccessory[];
+export declare function resolveAccessories(raw: unknown): ResolvedAccessory[];
 /** Resolve a usable TCP port, falling back to the AudioControl default. */
-export declare function resolvePort(port: number | undefined): number;
+export declare function resolvePort(port: unknown): number;
 /**
  * Resolve a usable refresh interval in seconds.
  *
  * Out-of-range values fall back to `fallback` (below minimum / non-integer) or
  * are clamped to {@link MAX_REFRESH_RATE_SEC} (above maximum).
  */
-export declare function resolveRefreshRateSec(refreshRate: number | undefined, fallback: number): number;
+export declare function resolveRefreshRateSec(refreshRate: unknown, fallback: number): number;
 //# sourceMappingURL=validators.d.ts.map

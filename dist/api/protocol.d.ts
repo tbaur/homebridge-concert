@@ -80,6 +80,14 @@ export interface ProtocolResponse {
  * @param data - Command parameters (may be empty)
  */
 export declare function buildRequest(zone: number, command: number, data?: Buffer): Buffer;
+/**
+ * The system and command bytes of a Simulate RC5 request, or `undefined` for
+ * any other request.
+ *
+ * The receiver echoes these bytes in its acknowledgement, which is how a reply
+ * to this RC5 command is told apart from a late reply to an earlier one.
+ */
+export declare function rc5PayloadOf(request: Buffer): Buffer | undefined;
 /** RC5 system byte for the given automation zone. */
 export declare function rc5SystemForZone(zone: number): number;
 /**

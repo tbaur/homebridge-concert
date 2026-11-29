@@ -27,6 +27,7 @@
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.ANSWER_INVALID_STATE = exports.ANSWER_OK = exports.RC5_POWER_OFF = exports.RC5_POWER_ON = exports.RC5_SYSTEM_ZONE2 = exports.RC5_SYSTEM_ZONE1 = exports.sourceSupportsZone = exports.sourceFromQueryCode = exports.resolveSourceDefinition = exports.rc5CommandForSource = exports.SOURCE_LABELS = exports.SOURCE_DEFINITIONS = exports.SOURCE_FOLLOW_ZONE1 = exports.SOURCE_QUERY = exports.VOLUME_QUERY = exports.POWER_QUERY = exports.POWER_ON = exports.POWER_STANDBY = exports.COMMAND_RC5 = exports.COMMAND_SOURCE = exports.COMMAND_VOLUME = exports.COMMAND_POWER = exports.FRAME_END = exports.FRAME_START = void 0;
 exports.buildRequest = buildRequest;
+exports.rc5PayloadOf = rc5PayloadOf;
 exports.rc5SystemForZone = rc5SystemForZone;
 exports.buildRc5 = buildRc5;
 exports.buildPowerOn = buildPowerOn;
@@ -142,6 +143,19 @@ function buildRequest(zone, command, data = Buffer.alloc(0)) {
     }
     frame[frame.length - 1] = exports.FRAME_END;
     return frame;
+}
+/**
+ * The system and command bytes of a Simulate RC5 request, or `undefined` for
+ * any other request.
+ *
+ * The receiver echoes these bytes in its acknowledgement, which is how a reply
+ * to this RC5 command is told apart from a late reply to an earlier one.
+ */
+function rc5PayloadOf(request) {
+    if (request[2] !== exports.COMMAND_RC5 || request.length !== REQUEST_OVERHEAD_BYTES + 2) {
+        return undefined;
+    }
+    return request.subarray(REQUEST_DATA_OFFSET, request.length - 1);
 }
 /** RC5 system byte for the given automation zone. */
 function rc5SystemForZone(zone) {

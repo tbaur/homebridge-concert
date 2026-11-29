@@ -23,7 +23,7 @@ Releases are fully automated with [release-please](https://github.com/googleapis
 5. Merging the Release PR triggers the `release.yml` workflow, which:
    - creates the `vX.Y.Z` git tag,
    - publishes a GitHub Release with the changelog notes,
-   - runs the `publish` job (install with `--ignore-scripts` → build → lint → test → `npm publish --dry-run` → `npm publish` with provenance and `--access public`) on Node 24.
+   - runs the `publish` job (install with `--ignore-scripts` → build → check that the committed `dist/` matches the build → lint → test → `npm publish --dry-run` → `npm publish` with provenance and `--access public`) on Node 24. The `dist/` check matters because Tests is not a required check: without it a drifted `dist/` could ship to git installs while npm gets a fresh build.
 
 A release therefore reduces to: merge the code PR(s), approve the Release PR's checks, then merge the Release PR.
 

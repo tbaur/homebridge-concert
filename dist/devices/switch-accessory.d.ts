@@ -42,6 +42,11 @@ export declare abstract class SwitchAccessory implements RefreshableAccessory {
     /** A set that outlived its HomeKit write and is still completing. */
     private backgroundSet?;
     /**
+     * The value that background set will produce, and the set it belongs to.
+     * HomeKit was told the write succeeded, so reads report this until it lands.
+     */
+    private pendingTarget?;
+    /**
      * Bumped only by HomeKit sets. A refresh that started before a set must not
      * overwrite that set; a set is only discarded by a newer set.
      */
@@ -124,8 +129,11 @@ export declare abstract class SwitchAccessory implements RefreshableAccessory {
      * own grace period and discards whatever the handler eventually returns, so a
      * receiver that needs ~20s to wake can never be waited out inside the write.
      * The write is acknowledged and the real outcome pushed to HomeKit when known.
+     *
+     * @param target - The On value the set will produce, reported to HomeKit
+     *   reads until the set finishes
      */
-    protected completeInBackground(describe: string, run: () => Promise<void>, onApplied: () => void): void;
+    protected completeInBackground(describe: string, target: boolean, run: () => Promise<void>, onApplied: () => void): void;
     private handleGetOn;
     /**
      * Map a failure onto a HomeKit status.

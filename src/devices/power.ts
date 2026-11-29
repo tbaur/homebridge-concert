@@ -9,7 +9,7 @@
 
 import type { CharacteristicValue, PlatformAccessory } from 'homebridge'
 
-import { isReceiverNotReadyError, type ConcertClient } from '../api'
+import { isReceiverNotReadyError, type ConcertClient, type WriteIntent } from '../api'
 import { POWER_CONFIRM_TIMEOUT_MS, POWER_SET_TIMEOUT_MS } from '../settings'
 import { SwitchAccessory, type StateObservation } from './switch-accessory'
 import type ConcertPlatform from '../platform'
@@ -34,7 +34,17 @@ export class PowerAccessory extends SwitchAccessory {
   protected async handleSetOn(value: CharacteristicValue): Promise<void> {
     const on = Boolean(value)
     return this.runTrackedSet(
-      () => this.attemptPower(on),
+      () => {
+        // Claimed here, at the tap, so a confirm still running for an earlier
+        // tap cannot send its command after this one.
+        const intent = this.client.beginWrite('power', this.zone)
+        if (!on) {
+          // A volume or input still retrying on this zone can only fail once
+          // the zone is in standby, and would log that it did.
+          this.client.supersedeWrites(['volume', 'source'], this.zone)
+        }
+        return this.attemptPower(on, intent)
+      },
       () => this.notePowerApplied(on),
     )
   }
@@ -48,9 +58,9 @@ export class PowerAccessory extends SwitchAccessory {
    *
    * @returns whether the new power state is confirmed
    */
-  private async attemptPower(on: boolean): Promise<boolean> {
+  private async attemptPower(on: boolean, intent: WriteIntent): Promise<boolean> {
     try {
-      await this.client.setPower(on, this.zone, { timeoutMs: POWER_SET_TIMEOUT_MS })
+      await this.client.setPower(on, this.zone, { timeoutMs: POWER_SET_TIMEOUT_MS, intent })
       return true
     } catch (error) {
       if (!isReceiverNotReadyError(error)) {
@@ -60,9 +70,11 @@ export class PowerAccessory extends SwitchAccessory {
       this.platform.log.info(`${this.displayName}: confirming ${label} in the background`)
       this.completeInBackground(
         label,
+        on,
         // Bounded: while this is pending the switch skips its polls, so an
         // unbounded confirm would also decide how long HomeKit goes unpolled.
-        () => this.client.setPower(on, this.zone, { timeoutMs: POWER_CONFIRM_TIMEOUT_MS }),
+        // Same intent as the write, so a later tap stops it.
+        () => this.client.setPower(on, this.zone, { timeoutMs: POWER_CONFIRM_TIMEOUT_MS, intent }),
         () => this.notePowerApplied(on),
       )
       return false

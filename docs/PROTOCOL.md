@@ -8,6 +8,7 @@ Reference for the binary IP/RS232 control surface used by AudioControl Concert X
 - **Owner’s manual:** [Concert XR series user manual](pdf/concert-xr-series-user-manual.pdf) ([original](https://archive.audiocontrol.com/downloads/home/current/concert-xr-series/concert-xr-series-user-manual.pdf)). Its *Automation Integration* section covers IP control on port 50000 and the RS232 settings (38,400 baud, 8N1, no flow control). The *General Setup* menu covers **Control** (IP or RS232) and **Standby Mode** (Low Power, or IP and HDMI ON). The command set itself is in the separate protocol document.
 - **Full command reference:** [Arcam AVR5/AVR10/AVR20/AVR30/AV40 serial and IP protocol](pdf/arcam-avr5-10-20-30-av40-rs232-ip-protocol.pdf) (SH289E, 7 Oct 2021, [original](https://www.arcam.co.uk/ugc/tor/avr5/Custom%20Installation%20Notes/RS232_5_10_20_30_40_SH289E_E_07Oct21.pdf)). AudioControl does not publish its own copy; its product pages offer an Excel automation table instead. The Concert XR uses the same platform and framing, and the codes this plugin has verified on an XR-8S match this document: power `0x00`, RC5 `0x08`, volume `0x0D`, current source `0x1D`, and answer code `0x85`. It also documents the RC5 code set, AMX Duet discovery, and the note that an RC5 command usually triggers an extra status message.
 - **Family framing:** The same `0x21 … 0x0D` request/response layout appears on sibling Harman/Arcam-class receivers. Many command codes below are documented from that family and **must be verified on Concert XR** before shipping new HomeKit features.
+- **Checked against SH289E:** every source query code and every RC5 code in `src/api/sources.ts`, the discrete power codes for both zones, the power and mute status data, and the RC5 table below.
 - Rows marked **Verified** have been exercised against Concert hardware in this plugin (power, volume, and source — the paths HomeKit uses today). Rows marked **Family** come from the shared framing family and still need Concert XR confirmation before relying on them in production.
 
 ## Transport
@@ -20,6 +21,8 @@ Reference for the binary IP/RS232 control surface used by AudioControl Concert X
 
 This plugin keeps **one TCP connection** and sends each command on it. Replies normally arrive in about 130 ms. The receiver drops about one request in a hundred without replying, and a resend on the same connection is answered normally. So the plugin sends a request again if it gets no reply after 1 second. The socket stays open until the receiver closes it or nothing answers for 5 seconds; the next command connects again.
 
+An RC5 acknowledgement echoes the system and command bytes it answers. The plugin accepts an RC5 ack only when those bytes match the request, so the second reply to a resent request cannot confirm a later RC5 command. An ack that carries no data is still accepted.
+
 ## Wire format
 
 **Request:** `St Zn Cc Dl Data… Et`  
@@ -28,7 +31,7 @@ This plugin keeps **one TCP connection** and sends each command on it. Replies n
 | Field | Byte | Notes |
 |-------|------|--------|
 | St | `0x21` (`!`) | Start |
-| Zn | `0x01` or `0x02` | Zone 1 (main) / Zone 2 |
+| Zn | `0x01` or `0x02` | Zone 1 (main) / Zone 2. The XR-4 has no Zone 2 |
 | Cc | command | See catalog |
 | Ac | answer (responses only) | `0x00` = OK |
 | Dl | data length | Number of Data bytes |
@@ -58,7 +61,7 @@ Codes that do not appear in the catalog below are not part of this page. Treat a
 | Volume query/set (`0x0D`) | Implemented | `volumePreset` (On = at configured level) |
 | Source query (`0x1D`) + RC5 source keys | Implemented | `sourcePreset` (On = on configured input) |
 | Mute (`0x0E` / RC5 mute) | Not implemented | — |
-| Video select only (`0x0A`) | Not implemented | — (use source preset / RC5) |
+| Video select only (`0x0A`) | Not implemented, and not in SH289E | — (use source preset / RC5) |
 | Tone / trim / balance | Not implemented | — |
 | Tuner / network extras | Not implemented | — |
 
@@ -84,7 +87,7 @@ Status: **Impl** = implemented in this plugin; **No** = not implemented (catalog
 
 | Cc | Name | Data / notes | Status | Provenance |
 |----|------|--------------|--------|------------|
-| `0x0A` | Video selection | `0x00` BD … `0x06` STB; `0xF0` query | No | Family |
+| `0x0A` | Video selection | `0x00` BD … `0x06` STB; `0xF0` query. Not in SH289E; confirm against another vendor table before use | No | Unverified |
 | `0x0B` | Analogue / digital / HDMI audio | `0x00`/`0x01`/`0x02`; `0xF0` query | No | Family |
 | `0x0C` | IMAX Enhanced | Auto/On/Off / query | No | Family |
 | `0x1D` | Current source | Query `0xF0`; status `0x01` CD, `0x02` BD, `0x03` AV, `0x04` SAT, `0x05` PVR, `0x06` UHD, `0x08` AUX, `0x09` DISPLAY, `0x0B` FM, `0x0C` DAB, `0x0E` NET, `0x10` STB, `0x11` GAME, `0x12` BT; `0x00` = Follow Z1 (client resolves via Zone 1 query) | Impl (query) | Verified |
@@ -131,19 +134,21 @@ Request data: `[system, command]`.
 | Zone 1 | `0x10` (16) |
 | Zone 2 | `0x17` (23) |
 
-### Common RC5 commands (system `0x10` / `0x17`)
+### Common RC5 commands
 
-| Function | Command | Status |
-|----------|---------|--------|
-| Standby (toggle-style on some tables) | `0x0C` | No (we use discrete off) |
-| Volume + | `0x10` | No |
-| Volume − | `0x11` | No |
-| Mute | `0x0D` | No |
-| Mute On (discrete) | `0x1A` | No |
-| Mute Off (discrete) | `0x78` | No |
-| **Power On (discrete)** | **`0x7B`** | **Impl** |
-| **Power Off (discrete)** | **`0x7C`** | **Impl** |
-| **Source: CD** | **`0x76`** (Z1) / **`0x06`** (Z2) | **Impl** |
+Zone 1 uses system `0x10` and Zone 2 uses system `0x17`. Only Power On and Power Off use the same command byte in both zones; every other Zone 2 function has its own code. SH289E marks the Zone 2 codes "not AVR5, AVR10".
+
+| Function | Zone 1 (`0x10`) | Zone 2 (`0x17`) | Status |
+|----------|-----------------|-----------------|--------|
+| Standby (toggle-style on some tables) | `0x0C` | none listed | No (we use discrete off) |
+| Volume + | `0x10` | `0x01` | No |
+| Volume − | `0x11` | `0x02` | No |
+| Mute | `0x0D` | `0x03` | No |
+| Mute On (discrete) | `0x1A` | `0x04` | No |
+| Mute Off (discrete) | `0x78` | `0x05` | No |
+| **Power On (discrete)** | **`0x7B`** | **`0x7B`** | **Impl** |
+| **Power Off (discrete)** | **`0x7C`** | **`0x7C`** | **Impl** |
+| **Source: CD** | **`0x76`** | **`0x06`** | **Impl** |
 
 HomeKit inputs. `src/api/sources.ts` must match this table. Full vendor tables remain in the official AudioControl / family protocol docs.
 

@@ -9,7 +9,7 @@
 
 import type { PlatformAccessory } from 'homebridge'
 
-import type { ConcertClient } from '../api'
+import type { ConcertClient, WriteIntent } from '../api'
 import { resolveSourceDefinition, type SourceId } from '../api/protocol'
 import { PresetSwitchAccessory } from './preset-accessory'
 import type { StateObservation } from './switch-accessory'
@@ -52,13 +52,17 @@ export class SourcePresetAccessory extends PresetSwitchAccessory {
     return 'source'
   }
 
-  protected async applyPresetNow(timeoutMs: number): Promise<void> {
-    await this.client.setSource(this.targetSource, this.zone, { timeoutMs })
+  protected beginPresetWrite(): WriteIntent {
+    return this.client.beginWrite('source', this.zone)
   }
 
-  protected async applyPresetWhenReady(): Promise<void> {
+  protected async applyPresetNow(timeoutMs: number, intent: WriteIntent): Promise<void> {
+    await this.client.setSource(this.targetSource, this.zone, { timeoutMs, intent })
+  }
+
+  protected async applyPresetWhenReady(intent: WriteIntent): Promise<void> {
     // Retries politely while the XR finishes waking so Shortcuts need no Wait.
-    await this.client.setSourceWhenReady(this.targetSource, this.zone)
+    await this.client.setSourceWhenReady(this.targetSource, this.zone, { intent })
   }
 
   protected async observeState(): Promise<StateObservation> {

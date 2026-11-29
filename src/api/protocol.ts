@@ -168,6 +168,20 @@ export function buildRequest(zone: number, command: number, data: Buffer = Buffe
   return frame
 }
 
+/**
+ * The system and command bytes of a Simulate RC5 request, or `undefined` for
+ * any other request.
+ *
+ * The receiver echoes these bytes in its acknowledgement, which is how a reply
+ * to this RC5 command is told apart from a late reply to an earlier one.
+ */
+export function rc5PayloadOf(request: Buffer): Buffer | undefined {
+  if (request[2] !== COMMAND_RC5 || request.length !== REQUEST_OVERHEAD_BYTES + 2) {
+    return undefined
+  }
+  return request.subarray(REQUEST_DATA_OFFSET, request.length - 1)
+}
+
 /** RC5 system byte for the given automation zone. */
 export function rc5SystemForZone(zone: number): number {
   if (zone === 2) {

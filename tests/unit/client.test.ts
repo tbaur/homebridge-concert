@@ -8,8 +8,13 @@
 import { EventEmitter } from 'node:events'
 import type net from 'node:net'
 
-import { ConcertClient } from '../../src/api/client'
-import { ConnectionError, ProtocolError } from '../../src/errors'
+import { ConcertClient, isReceiverNotReadyError } from '../../src/api/client'
+import {
+  ClientClosedError,
+  ConnectionError,
+  ProtocolError,
+  SupersededError,
+} from '../../src/errors'
 import {
   ANSWER_INVALID_STATE,
   ANSWER_OK,
@@ -26,6 +31,7 @@ import {
 } from '../../src/api/protocol'
 import {
   DEFAULT_CONTROL_PORT,
+  DEFAULT_REQUEST_RESEND_MS,
   MAX_RESPONSE_BUFFER_BYTES,
   POWER_STATE_TTL_MS,
   QUERY_BREAKER_FAILURE_THRESHOLD,
@@ -1374,5 +1380,262 @@ describe('ConcertClient', () => {
 
     await expect(client.getPowerState()).rejects.toThrow(/pausing polls/)
     expect(events).toHaveLength(noted)
+  })
+})
+
+describe('ConcertClient write intents', () => {
+  const host = '192.0.2.10'
+
+  afterEach(() => {
+    jest.useRealTimers()
+  })
+
+  it('does not send a write that a newer one replaced', async () => {
+    const { createConnection, written } = createScriptedConnection([])
+    const client = new ConcertClient({
+      host,
+      createConnection: createConnection as unknown as typeof net.createConnection,
+    })
+    const stale = client.beginWrite('power', 1)
+    client.beginWrite('power', 1)
+
+    await expect(client.setPower(true, 1, { intent: stale })).rejects.toBeInstanceOf(SupersededError)
+    expect(createConnection).not.toHaveBeenCalled()
+    expect(written).toHaveLength(0)
+  })
+
+  it('keeps writes of other kinds and zones current', () => {
+    const client = new ConcertClient({ host })
+    const power = client.beginWrite('power', 1)
+    const volume = client.beginWrite('volume', 1)
+    const zone2 = client.beginWrite('power', 2)
+    client.beginWrite('power', 1)
+
+    expect(power.isCurrent()).toBe(false)
+    expect(volume.isCurrent()).toBe(true)
+    expect(zone2.isCurrent()).toBe(true)
+  })
+
+  it('lets standby make pending volume and source writes stale', () => {
+    const client = new ConcertClient({ host })
+    const volume = client.beginWrite('volume', 1)
+    const source = client.beginWrite('source', 1)
+    const power = client.beginWrite('power', 1)
+    const otherZone = client.beginWrite('volume', 2)
+    client.supersedeWrites(['volume', 'source'], 1)
+
+    expect(volume.isCurrent()).toBe(false)
+    expect(source.isCurrent()).toBe(false)
+    expect(power.isCurrent()).toBe(true)
+    expect(otherZone.isCurrent()).toBe(true)
+  })
+
+  it('rejects an intent for a different kind or zone', async () => {
+    const client = new ConcertClient({ host })
+    await expect(client.setVolume(40, 1, { intent: client.beginWrite('volume', 2) }))
+      .rejects.toBeInstanceOf(RangeError)
+    await expect(client.setVolume(40, 1, { intent: client.beginWrite('source', 1) }))
+      .rejects.toBeInstanceOf(RangeError)
+  })
+
+  it('stops resending a write once a newer one starts, and drops the socket', async () => {
+    jest.useFakeTimers()
+    const socket = new FakeSocket()
+    const createConnection = jest.fn(() => {
+      queueMicrotask(() => socket.emit('connect'))
+      return socket as unknown as net.Socket
+    })
+    const client = new ConcertClient({
+      host,
+      createConnection: createConnection as unknown as typeof net.createConnection,
+    })
+    const outcome = client.setPower(true, 1, { intent: client.beginWrite('power', 1) })
+      .catch((error: unknown) => error)
+    await advanceInSteps(100)
+    expect(socket.written).toHaveLength(1)
+
+    client.beginWrite('power', 1)
+    await advanceInSteps(DEFAULT_REQUEST_RESEND_MS)
+
+    expect(await outcome).toBeInstanceOf(SupersededError)
+    // Not sent again, and the socket is gone, so a late ack for this Power On
+    // cannot be read as the newer write's answer.
+    expect(socket.written).toHaveLength(1)
+    expect(socket.destroyed).toBe(true)
+    client.close()
+  })
+
+  it('stops a wake retry loop when a newer write replaces it', async () => {
+    jest.useFakeTimers()
+    const notReady = Buffer.from([0x21, 0x01, COMMAND_VOLUME, ANSWER_INVALID_STATE, 0x00, 0x0d])
+    const { createConnection, written } = createScriptedConnection(Array.from({ length: 10 }, () => notReady))
+    const client = new ConcertClient({
+      host,
+      createConnection: createConnection as unknown as typeof net.createConnection,
+    })
+    const outcome = client.setVolumeWhenReady(40, 1, { intent: client.beginWrite('volume', 1) })
+      .catch((error: unknown) => error)
+    await advanceInSteps(100)
+    const sent = written.length
+    expect(sent).toBe(1)
+
+    client.beginWrite('volume', 1)
+    await advanceInSteps(WAKE_RETRY_INTERVAL_MS + 100)
+
+    expect(await outcome).toBeInstanceOf(SupersededError)
+    expect(written).toHaveLength(sent)
+    client.close()
+  })
+
+  it('stops a missing-ack check when a newer write replaces it', async () => {
+    jest.useFakeTimers()
+    const socket = new FakeSocket()
+    const createConnection = jest.fn(() => {
+      queueMicrotask(() => socket.emit('connect'))
+      return socket as unknown as net.Socket
+    })
+    const client = new ConcertClient({
+      host,
+      requestTimeoutMs: 100,
+      createConnection: createConnection as unknown as typeof net.createConnection,
+    })
+    const intent = client.beginWrite('volume', 1)
+    const outcome = client.setVolume(40, 1, { intent }).catch((error: unknown) => error)
+    // The set times out, so the client starts reading the level back. A newer
+    // write lands before that check: the old set stops instead of reporting.
+    await advanceInSteps(100)
+    client.beginWrite('volume', 1)
+    await advanceInSteps(SET_SETTLE_MS * SET_VERIFY_ATTEMPTS + 500)
+
+    expect(await outcome).toBeInstanceOf(SupersededError)
+    client.close()
+  })
+})
+
+describe('ConcertClient acknowledgement matching', () => {
+  const host = '192.0.2.10'
+
+  it('does not take an RC5 ack for another command as this one', async () => {
+    const socket = new FakeSocket()
+    const createConnection = jest.fn(() => {
+      queueMicrotask(() => socket.emit('connect'))
+      return socket as unknown as net.Socket
+    })
+    const client = new ConcertClient({
+      host,
+      createConnection: createConnection as unknown as typeof net.createConnection,
+    })
+    let settled = false
+    const pending = client.setSource('CD', 1).finally(() => {
+      settled = true
+    })
+    await new Promise((resolve) => setImmediate(resolve))
+
+    // A second reply to an earlier, resent Power On arrives first.
+    socket.emit('data', Buffer.from([0x21, 0x01, COMMAND_RC5, ANSWER_OK, 0x02, RC5_SYSTEM_ZONE1, RC5_POWER_ON, 0x0d]))
+    await new Promise((resolve) => setImmediate(resolve))
+    expect(settled).toBe(false)
+
+    socket.emit('data', Buffer.from([0x21, 0x01, COMMAND_RC5, ANSWER_OK, 0x02, RC5_SYSTEM_ZONE1, 0x76, 0x0d]))
+    await expect(pending).resolves.toBeUndefined()
+    client.close()
+  })
+
+  it('accepts an RC5 ack that carries no data', async () => {
+    const { createConnection } = createScriptedConnection([
+      Buffer.from([0x21, 0x01, COMMAND_RC5, ANSWER_OK, 0x00, 0x0d]),
+    ])
+    const client = new ConcertClient({
+      host,
+      createConnection: createConnection as unknown as typeof net.createConnection,
+    })
+    await expect(client.setSource('CD', 1)).resolves.toBeUndefined()
+    client.close()
+  })
+})
+
+describe('ConcertClient reachability', () => {
+  const host = '192.0.2.10'
+
+  afterEach(() => {
+    jest.useRealTimers()
+  })
+
+  it('treats a rejected query as proof the receiver is reachable', async () => {
+    jest.useFakeTimers()
+    let mode: 'refuse' | 'reject' = 'refuse'
+    const createConnection = jest.fn(() => {
+      const socket = new FakeSocket()
+      if (mode === 'refuse') {
+        queueMicrotask(() => socket.emit(
+          'error',
+          Object.assign(new Error('connect ECONNREFUSED'), { code: 'ECONNREFUSED' }),
+        ))
+        return socket as unknown as net.Socket
+      }
+      const write = socket.write.bind(socket)
+      socket.write = (data: Buffer, callback?: (error?: Error | null) => void): boolean => {
+        const ok = write(data, callback)
+        queueMicrotask(() => {
+          socket.emit('data', Buffer.from([0x21, 0x01, 0x00, ANSWER_INVALID_STATE, 0x00, 0x0d]))
+          // Close after answering, so the next query dials and meets the refusal.
+          socket.emit('end')
+        })
+        return ok
+      }
+      queueMicrotask(() => socket.emit('connect'))
+      return socket as unknown as net.Socket
+    })
+    const client = new ConcertClient({
+      host,
+      createConnection: createConnection as unknown as typeof net.createConnection,
+    })
+    const query = async (): Promise<unknown> => {
+      const outcome = client.getPowerState(1).then(() => 'ok', (error: unknown) => error)
+      await advanceInSteps(STATE_QUERY_RETRY_MS + 200)
+      return outcome
+    }
+
+    for (let i = 0; i < QUERY_BREAKER_FAILURE_THRESHOLD - 1; i++) {
+      expect(await query()).toBeInstanceOf(ConnectionError)
+    }
+    mode = 'reject'
+    expect(await query()).toBeInstanceOf(ProtocolError)
+    mode = 'refuse'
+    // Without the reset, the next failure would be the third in a row and
+    // open the breaker, so the one after it would be paused.
+    for (let i = 0; i < QUERY_BREAKER_FAILURE_THRESHOLD - 1; i++) {
+      const error = await query()
+      expect(error).toBeInstanceOf(ConnectionError)
+      expect((error as ConnectionError).paused).toBe(false)
+    }
+    client.close()
+  })
+
+  it('does not report a request that ran out of budget before dialing', async () => {
+    const events: string[] = []
+    const { createConnection } = createScriptedConnection([])
+    const client = new ConcertClient({
+      host,
+      createConnection: createConnection as unknown as typeof net.createConnection,
+      onExchange: (result) => {
+        events.push(result)
+      },
+    })
+
+    await expect(client.setVolume(40, 1, { timeoutMs: 0 })).rejects.toBeInstanceOf(ConnectionError)
+    expect(createConnection).not.toHaveBeenCalled()
+    // Nothing was dialed, so nothing about reachability is known.
+    expect(events).toEqual([])
+  })
+
+  it('reports a shutdown as ClientClosedError, which is not worth waiting out', async () => {
+    const client = new ConcertClient({ host })
+    client.close()
+    const error = await client.setVolumeWhenReady(40, 1).catch((caught: unknown) => caught)
+
+    expect(error).toBeInstanceOf(ClientClosedError)
+    expect(error).toBeInstanceOf(ConnectionError)
+    expect(isReceiverNotReadyError(error)).toBe(false)
   })
 })

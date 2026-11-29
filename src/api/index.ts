@@ -13,6 +13,9 @@ export { ConcertClient, isReceiverNotReadyError } from './client'
 export type {
   ConcertClientOptions,
   SetOptions,
+  WhenReadyOptions,
+  WriteIntent,
+  WriteKind,
 } from './client'
 export { resolveSourceDefinition } from './protocol'
 export type { ProtocolResponse, SourceDefinition, SourceId } from './protocol'

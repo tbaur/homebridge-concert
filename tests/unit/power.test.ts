@@ -12,13 +12,15 @@ import type { PlatformAccessory } from 'homebridge'
 
 import { ConcertClient } from '../../src/api/client'
 import { PowerAccessory } from '../../src/devices/power'
-import { ConnectionError } from '../../src/errors'
+import { RC5_POWER_OFF, RC5_POWER_ON } from '../../src/api/protocol'
+import { ClientClosedError, ConnectionError } from '../../src/errors'
 import {
   POLL_FAILURES_BEFORE_UNKNOWN,
   POWER_CONFIRM_TIMEOUT_MS,
   POWER_SET_TIMEOUT_MS,
 } from '../../src/settings'
 import type ConcertPlatform from '../../src/platform'
+import { writeIntentStubs } from './fake-client'
 
 const HAPStatus = {
   SERVICE_COMMUNICATION_FAILURE: -70402,
@@ -132,6 +134,40 @@ async function advanceInSteps(totalMs: number, stepMs = 50): Promise<void> {
   }
 }
 
+/**
+ * A receiver that applies every RC5 power command it is sent but says nothing
+ * until `silentUntil`, like one that is still bringing its network up.
+ */
+function createWakingReceiver(silentUntil: number) {
+  const state = { on: false, commands: [] as string[] }
+  const createConnection = (() => {
+    const socket = Object.assign(new EventEmitter(), {
+      write: (data: Buffer, callback?: (error?: Error | null) => void) => {
+        callback?.(null)
+        if (data[2] === 0x08 && data[5] === RC5_POWER_ON) {
+          state.on = true
+          state.commands.push('ON')
+        }
+        if (data[2] === 0x08 && data[5] === RC5_POWER_OFF) {
+          state.on = false
+          state.commands.push('OFF')
+        }
+        if (Date.now() >= silentUntil) {
+          const reply = data[2] === 0x08
+            ? Buffer.from([0x21, data[1], 0x08, 0x00, 0x02, data[4], data[5], 0x0d])
+            : Buffer.from([0x21, data[1], 0x00, 0x00, 0x01, state.on ? 1 : 0, 0x0d])
+          queueMicrotask(() => socket.emit('data', reply))
+        }
+        return true
+      },
+      destroy: () => undefined,
+    })
+    queueMicrotask(() => socket.emit('connect'))
+    return socket as unknown as net.Socket
+  }) as unknown as typeof net.createConnection
+  return { state, createConnection }
+}
+
 describe('PowerAccessory', () => {
   afterEach(() => {
     jest.useRealTimers()
@@ -140,6 +176,7 @@ describe('PowerAccessory', () => {
   it('sets power on and updates local state', async () => {
     const { platform, accessory, onChar, switchService } = createPlatform()
     const client = {
+      ...writeIntentStubs(),
       setPower: jest.fn().mockResolvedValue(undefined),
       getPowerState: jest.fn(),
     } as unknown as ConcertClient
@@ -148,7 +185,7 @@ describe('PowerAccessory', () => {
     const setHandler = onChar.onSet.mock.calls[0][0] as (value: boolean) => Promise<void>
     await setHandler(true)
 
-    expect(client.setPower).toHaveBeenCalledWith(true, 1, { timeoutMs: POWER_SET_TIMEOUT_MS })
+    expect(client.setPower).toHaveBeenCalledWith(true, 1, { timeoutMs: POWER_SET_TIMEOUT_MS, intent: expect.objectContaining({ kind: 'power', zone: 1 }) })
     expect(platform.log.info).toHaveBeenCalledWith('XR-8S Power: ON')
     await flushDeferredUpdates()
     expect(switchService.updateCharacteristic).toHaveBeenCalledWith('On', true)
@@ -157,6 +194,7 @@ describe('PowerAccessory', () => {
   it('sets standby and reports it as STANDBY, not OFF', async () => {
     const { platform, accessory, onChar } = createPlatform()
     const client = {
+      ...writeIntentStubs(),
       setPower: jest.fn().mockResolvedValue(undefined),
       getPowerState: jest.fn(),
     } as unknown as ConcertClient
@@ -165,13 +203,14 @@ describe('PowerAccessory', () => {
     const setHandler = onChar.onSet.mock.calls[0][0] as (value: boolean) => Promise<void>
     await setHandler(false)
 
-    expect(client.setPower).toHaveBeenCalledWith(false, 1, { timeoutMs: POWER_SET_TIMEOUT_MS })
+    expect(client.setPower).toHaveBeenCalledWith(false, 1, { timeoutMs: POWER_SET_TIMEOUT_MS, intent: expect.objectContaining({ kind: 'power', zone: 1 }) })
     expect(platform.log.info).toHaveBeenCalledWith('XR-8S Power: STANDBY')
   })
 
   it('reports an externally observed power-off as STANDBY (external)', async () => {
     const { platform, accessory } = createPlatform()
     const client = {
+      ...writeIntentStubs(),
       setPower: jest.fn(),
       getPowerState: jest.fn()
         .mockResolvedValueOnce(true)
@@ -189,6 +228,7 @@ describe('PowerAccessory', () => {
     const { platform, accessory, onChar } = createPlatform()
     const reachable = { value: true }
     const client = {
+      ...writeIntentStubs(),
       setPower: jest.fn(),
       getPowerState: jest.fn(() => (reachable.value
         ? Promise.resolve(true)
@@ -231,7 +271,7 @@ describe('PowerAccessory', () => {
       .mockImplementationOnce(() => new Promise<void>((resolve) => {
         confirm = resolve
       }))
-    const client = { setPower, getPowerState: jest.fn() } as unknown as ConcertClient
+    const client = { ...writeIntentStubs(), setPower, getPowerState: jest.fn() } as unknown as ConcertClient
 
     new PowerAccessory(platform, accessory, client)
     const setHandler = onChar.onSet.mock.calls[0][0] as (value: boolean) => Promise<void>
@@ -243,7 +283,7 @@ describe('PowerAccessory', () => {
     expect(platform.log.info).not.toHaveBeenCalledWith('XR-8S Power: ON')
     // The confirm outlives the write, so it carries its own overall budget
     // rather than inheriting the write's.
-    expect(setPower).toHaveBeenLastCalledWith(true, 1, { timeoutMs: POWER_CONFIRM_TIMEOUT_MS })
+    expect(setPower).toHaveBeenLastCalledWith(true, 1, { timeoutMs: POWER_CONFIRM_TIMEOUT_MS, intent: expect.objectContaining({ kind: 'power', zone: 1 }) })
 
     confirm?.()
     await flushDeferredUpdates()
@@ -285,6 +325,7 @@ describe('PowerAccessory', () => {
   it('sets FirmwareRevision from the package version', () => {
     const { platform, accessory, infoService } = createPlatform()
     const client = {
+      ...writeIntentStubs(),
       setPower: jest.fn(),
       getPowerState: jest.fn(),
     } as unknown as ConcertClient
@@ -297,6 +338,7 @@ describe('PowerAccessory', () => {
     const { platform, accessory, infoService } = createPlatform()
     ;(accessory.context as { serialNumber?: string }).serialNumber = 'persisted-serial'
     const client = {
+      ...writeIntentStubs(),
       setPower: jest.fn(),
       getPowerState: jest.fn(),
     } as unknown as ConcertClient
@@ -312,6 +354,7 @@ describe('PowerAccessory', () => {
   it('reverts the characteristic and throws HapStatusError when setPower fails', async () => {
     const { platform, accessory, onChar, switchService } = createPlatform()
     const client = {
+      ...writeIntentStubs(),
       setPower: jest.fn().mockRejectedValue(new Error('offline')),
       getPowerState: jest.fn(),
     } as unknown as ConcertClient
@@ -327,6 +370,7 @@ describe('PowerAccessory', () => {
   it('polls power state into HomeKit', async () => {
     const { platform, accessory, switchService } = createPlatform()
     const client = {
+      ...writeIntentStubs(),
       setPower: jest.fn(),
       getPowerState: jest.fn().mockResolvedValue(true),
     } as unknown as ConcertClient
@@ -341,6 +385,7 @@ describe('PowerAccessory', () => {
   it('warns once on poll failure then demotes to debug', async () => {
     const { platform, accessory } = createPlatform()
     const client = {
+      ...writeIntentStubs(),
       setPower: jest.fn(),
       getPowerState: jest.fn().mockRejectedValue(new Error('Timed out waiting for response')),
     } as unknown as ConcertClient
@@ -362,6 +407,7 @@ describe('PowerAccessory', () => {
     const { platform, accessory, onChar, switchService } = createPlatform()
     let resolvePoll: ((value: boolean) => void) | undefined
     const client = {
+      ...writeIntentStubs(),
       setPower: jest.fn().mockResolvedValue(undefined),
       getPowerState: jest.fn().mockImplementation(() => new Promise<boolean>((resolve) => {
         resolvePoll = resolve
@@ -387,6 +433,7 @@ describe('PowerAccessory', () => {
     let resolveSet: (() => void) | undefined
     let resolvePoll: ((value: boolean) => void) | undefined
     const client = {
+      ...writeIntentStubs(),
       setPower: jest.fn().mockImplementation(() => new Promise<void>((resolve) => {
         resolveSet = resolve
       })),
@@ -414,6 +461,7 @@ describe('PowerAccessory', () => {
   it('distinguishes the first reading from a later external change', async () => {
     const { platform, accessory } = createPlatform()
     const client = {
+      ...writeIntentStubs(),
       setPower: jest.fn(),
       getPowerState: jest.fn()
         .mockResolvedValueOnce(true)
@@ -436,6 +484,7 @@ describe('PowerAccessory', () => {
   it('reports the initial reading even when it matches the assumed default', async () => {
     const { platform, accessory } = createPlatform()
     const client = {
+      ...writeIntentStubs(),
       setPower: jest.fn(),
       getPowerState: jest.fn().mockResolvedValue(false),
     } as unknown as ConcertClient
@@ -450,6 +499,7 @@ describe('PowerAccessory', () => {
   it('reports No Response until real state has been observed', async () => {
     const { platform, accessory, onChar } = createPlatform()
     const client = {
+      ...writeIntentStubs(),
       setPower: jest.fn(),
       getPowerState: jest.fn().mockResolvedValue(true),
     } as unknown as ConcertClient
@@ -469,6 +519,7 @@ describe('PowerAccessory', () => {
     const { platform, accessory } = createPlatform()
     let resolvePoll: ((value: boolean) => void) | undefined
     const client = {
+      ...writeIntentStubs(),
       setPower: jest.fn(),
       getPowerState: jest.fn().mockImplementation(() => new Promise<boolean>((resolve) => {
         resolvePoll = resolve
@@ -486,6 +537,7 @@ describe('PowerAccessory', () => {
   it('logs recovery after a successful poll following failures', async () => {
     const { platform, accessory } = createPlatform()
     const client = {
+      ...writeIntentStubs(),
       setPower: jest.fn(),
       getPowerState: jest.fn()
         .mockRejectedValueOnce(new Error('timeout'))
@@ -497,5 +549,125 @@ describe('PowerAccessory', () => {
     await handler.refresh()
 
     expect(platform.log.info).toHaveBeenCalledWith('XR-8S Power: poll recovered')
+  })
+
+  it('lets a later tap win while the receiver is slow to answer', async () => {
+    jest.useFakeTimers({ now: 0 })
+    const receiver = createWakingReceiver(2_400)
+    const client = new ConcertClient({ host: '192.0.2.10', createConnection: receiver.createConnection })
+    const { platform, accessory, onChar } = createPlatform()
+    new PowerAccessory(platform, accessory, client)
+    const setHandler = onChar.onSet.mock.calls[0][0] as (value: boolean) => Promise<void>
+
+    // On while the receiver is silent, then Off a second later. The On attempt
+    // must not finish in the background after the Off and turn the unit back on.
+    const first = setHandler(true)
+    await advanceInSteps(1_000)
+    const second = setHandler(false)
+    await advanceInSteps(10_000)
+    await Promise.allSettled([first, second])
+
+    expect(receiver.state.on).toBe(false)
+    expect(receiver.state.commands.lastIndexOf('ON'))
+      .toBeLessThan(receiver.state.commands.indexOf('OFF'))
+    expect(platform.log.error).not.toHaveBeenCalled()
+    client.close()
+  })
+
+  it('answers HomeKit reads with the written value while confirming in the background', async () => {
+    const { platform, accessory, onChar } = createPlatform()
+    let confirm: (() => void) | undefined
+    const setPower = jest.fn()
+      .mockRejectedValueOnce(new ConnectionError('Timed out waiting for a response'))
+      .mockImplementationOnce(() => new Promise<void>((resolve) => {
+        confirm = resolve
+      }))
+    const client = {
+      ...writeIntentStubs(),
+      setPower,
+      getPowerState: jest.fn().mockResolvedValue(false),
+    } as unknown as ConcertClient
+    const handler = new PowerAccessory(platform, accessory, client)
+    const setHandler = onChar.onSet.mock.calls[0][0] as (value: boolean) => Promise<void>
+    const getHandler = onChar.onGet.mock.calls[0][0] as () => boolean
+    await handler.refresh()
+    expect(getHandler()).toBe(false)
+
+    await setHandler(true)
+    // HomeKit was told On. Answering a read with the old Off would flip the
+    // tile back, and a Shortcut checking "If Power is Off" would act on it.
+    expect(getHandler()).toBe(true)
+
+    confirm?.()
+    await flushDeferredUpdates()
+    expect(getHandler()).toBe(true)
+  })
+
+  it('answers reads with the real value again once a background confirm fails', async () => {
+    const { platform, accessory, onChar } = createPlatform()
+    const setPower = jest.fn()
+      .mockRejectedValueOnce(new ConnectionError('Timed out waiting for a response'))
+      .mockRejectedValueOnce(new ConnectionError('still no reply'))
+    const client = {
+      ...writeIntentStubs(),
+      setPower,
+      getPowerState: jest.fn().mockResolvedValue(false),
+    } as unknown as ConcertClient
+    const handler = new PowerAccessory(platform, accessory, client)
+    const setHandler = onChar.onSet.mock.calls[0][0] as (value: boolean) => Promise<void>
+    const getHandler = onChar.onGet.mock.calls[0][0] as () => boolean
+    await handler.refresh()
+
+    await setHandler(true)
+    await flushDeferredUpdates()
+    expect(getHandler()).toBe(false)
+  })
+
+  it('stops volume and source retries on the zone only when it goes to standby', async () => {
+    const { platform, accessory, onChar } = createPlatform()
+    const stubs = writeIntentStubs()
+    const client = {
+      ...stubs,
+      setPower: jest.fn().mockResolvedValue(undefined),
+      getPowerState: jest.fn(),
+    } as unknown as ConcertClient
+    new PowerAccessory(platform, accessory, client)
+    const setHandler = onChar.onSet.mock.calls[0][0] as (value: boolean) => Promise<void>
+
+    await setHandler(true)
+    expect(stubs.supersedeWrites).not.toHaveBeenCalled()
+    await setHandler(false)
+    expect(stubs.supersedeWrites).toHaveBeenCalledWith(['volume', 'source'], 1)
+  })
+
+  it('does not log an error when shutdown stops a background confirm', async () => {
+    const { platform, accessory, onChar } = createPlatform()
+    const setPower = jest.fn()
+      .mockRejectedValueOnce(new ConnectionError('Timed out waiting for a response'))
+      .mockRejectedValueOnce(new ClientClosedError('Client closed before the request completed'))
+    const client = { ...writeIntentStubs(), setPower, getPowerState: jest.fn() } as unknown as ConcertClient
+    new PowerAccessory(platform, accessory, client)
+    const setHandler = onChar.onSet.mock.calls[0][0] as (value: boolean) => Promise<void>
+
+    await setHandler(true)
+    await flushDeferredUpdates()
+    expect(platform.log.error).not.toHaveBeenCalled()
+  })
+
+  it('fails a write quietly when shutdown closes the client mid-write', async () => {
+    const { platform, accessory, onChar } = createPlatform()
+    const client = {
+      ...writeIntentStubs(),
+      setPower: jest.fn().mockRejectedValue(new ClientClosedError('Client is closed')),
+      getPowerState: jest.fn(),
+    } as unknown as ConcertClient
+    new PowerAccessory(platform, accessory, client)
+    const setHandler = onChar.onSet.mock.calls[0][0] as (value: boolean) => Promise<void>
+
+    // HomeKit still gets a HAP status, but the log gets no error line, and the
+    // write is not handed to a background confirm that could never finish.
+    await expect(setHandler(true)).rejects.toBeInstanceOf(FakeHapStatusError)
+    expect(platform.log.error).not.toHaveBeenCalled()
+    expect(client.setPower).toHaveBeenCalledTimes(1)
   })
 })

@@ -62,7 +62,7 @@
               "type": "integer",
               "default": 1,
               "enum": [1, 2],
-              "description": "Zone 1 is the main zone. Zone 2 can follow Zone 1. DISPLAY is Zone 1 only."
+              "description": "Zone 1 is the main zone. Zone 2 can follow Zone 1. DISPLAY is Zone 1 only. The XR-4 has no Zone 2."
             },
             "volume": {
               "title": "Volume Level",

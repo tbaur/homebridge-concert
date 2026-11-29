@@ -9,8 +9,10 @@
  * Source *query* uses command 0x1D. Source *set* uses Simulate RC5 IR (0x08)
  * with discrete source keys — matching power on/off.
  *
- * Codes come from the shared Arcam/AudioControl X/XR automation family and
- * should be verified on Concert XR before treating as production-proven.
+ * Every query code and RC5 code below matches the vendor protocol document in
+ * `docs/pdf/` (Arcam SH289E, "Request current source" and "AV RC5 command
+ * codes"). docs/PROTOCOL.md records which of them have also been exercised on
+ * an XR-8S.
  */
 
 /** Config / HomeKit identity id for a selectable input (lowercase). */
@@ -67,7 +69,7 @@ export const SOURCE_DEFINITIONS: readonly SourceDefinition[] = [
   { id: 'stb', label: 'STB', queryCode: 0x10, rc5Zone1: 0x64, rc5Zone2: 0x08 },
   { id: 'game', label: 'GAME', queryCode: 0x11, rc5Zone1: 0x61, rc5Zone2: 0x0B },
   { id: 'bt', label: 'BT', queryCode: 0x12, rc5Zone1: 0x7A, rc5Zone2: 0x16 },
-] as const
+]
 
 const BY_ID = new Map<string, SourceDefinition>(
   SOURCE_DEFINITIONS.map((source) => [source.id, source]),

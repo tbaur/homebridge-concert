@@ -38,9 +38,9 @@ npx tsc --noEmit -p tsconfig.test.json  # src + tests
 
 ### Making Changes
 
-1. Create a feature branch:
+1. Create a branch named `<type>/<short-description>`, using the same type as the PR title:
    ```bash
-   git checkout -b feature/your-feature-name
+   git checkout -b feat/mute-switch
    ```
 2. Make your changes
 3. Add/update tests
@@ -53,11 +53,16 @@ npx tsc --noEmit -p tsconfig.test.json  # src + tests
 
 Follow [Conventional Commits](https://www.conventionalcommits.org). PR titles drive automated releases via release-please, so use prefixes like:
 
-- `feat:` - New feature
-- `fix:` - Bug fix
+- `feat:` - New feature (minor release)
+- `fix:` - Bug fix (patch release)
+- `perf:` - Performance improvement (patch release)
 - `docs:` - Documentation only
 - `test:` - Test changes
 - `refactor:` - Code refactoring
+- `chore:` - Tooling and dependencies
+- `ci:` - Workflow changes
+
+Only `feat:`, `fix:` and `perf:` release. A `!` after the type, or a `BREAKING CHANGE:` footer, releases a major version.
 
 Example: `feat: add a mute switch`
 

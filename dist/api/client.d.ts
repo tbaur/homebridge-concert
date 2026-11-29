@@ -12,6 +12,10 @@
  * The socket is dropped only when the peer closes it or nothing answers for
  * the whole request timeout, and the next command dials. Commands are
  * serialized so two requests are never in flight together.
+ *
+ * Every HomeKit write carries a {@link WriteIntent}. A newer write of the same
+ * kind on the same zone makes the older one stale, and a stale write is never
+ * sent again, so a background retry cannot land after the user's later choice.
  */
 import net from 'node:net';
 import type { PluginLogger } from '../types';
@@ -34,6 +38,15 @@ export interface ConcertClientOptions {
      */
     onExchange?: (result: ExchangeResult) => void;
 }
+/** Which receiver setting a write changes. Writes supersede others of the same kind and zone. */
+export type WriteKind = 'power' | 'volume' | 'source';
+/** One HomeKit write, from {@link ConcertClient.beginWrite}. */
+export interface WriteIntent {
+    readonly kind: WriteKind;
+    readonly zone: number;
+    /** False once a newer write of the same kind and zone has started. */
+    isCurrent(): boolean;
+}
 /** Options shared by the set methods. */
 export interface SetOptions {
     /**
@@ -44,6 +57,16 @@ export interface SetOptions {
      * than the caller expects.
      */
     timeoutMs?: number;
+    /**
+     * The HomeKit write this set belongs to. Once a newer write replaces it, the
+     * set stops with a {@link SupersededError} instead of sending its command.
+     */
+    intent?: WriteIntent;
+}
+/** Options for the wake-retry sets, which manage their own budget. */
+export interface WhenReadyOptions {
+    /** The HomeKit write this retry loop belongs to. See {@link SetOptions.intent}. */
+    intent?: WriteIntent;
 }
 /**
  * Sends framed automation commands to an AudioControl Concert receiver over TCP.
@@ -79,6 +102,8 @@ export declare class ConcertClient {
     private queryBreakerOpenUntil;
     /** How many times the breaker has opened without an intervening success. */
     private queryBreakerOpenCount;
+    /** Newest write id per `kind:zone`. An intent whose id is older is stale. */
+    private readonly latestWrite;
     /**
      * Serialize TCP commands. Nested work inside an exclusive section must call
      * unlocked helpers (not public methods) to avoid deadlock.
@@ -97,6 +122,22 @@ export declare class ConcertClient {
      */
     getLastPowerState(zone?: number): boolean | undefined;
     private rememberPowerState;
+    /**
+     * Start a HomeKit write of `kind` on `zone`, making any earlier one stale.
+     *
+     * Pass the result to every set call that belongs to this write, including a
+     * background retry. A stale write is not sent or resent, and a retry loop
+     * stops at its next step, so an older write cannot land after a newer one.
+     */
+    beginWrite(kind: WriteKind, zone?: number): WriteIntent;
+    /**
+     * Make every pending write of these kinds on `zone` stale.
+     *
+     * Standby uses this: a volume or input still being retried for a zone that
+     * was just put into standby can only fail, and would log that it did.
+     */
+    supersedeWrites(kinds: readonly WriteKind[], zone?: number): void;
+    private bumpWrite;
     /**
      * Release every resource the client owns: wake pending retry sleeps and fail
      * in-flight requests instead of letting them run out their timeouts.
@@ -132,7 +173,8 @@ export declare class ConcertClient {
     private noteUnreachable;
     /**
      * Run a query, keeping the breaker state in sync. Only transport failures
-     * count as unreachable — a ProtocolError means the receiver answered.
+     * count as unreachable. A ProtocolError means the receiver answered, so it
+     * closes the breaker just as a success does.
      */
     private trackQuery;
     /**
@@ -184,6 +226,13 @@ export declare class ConcertClient {
      */
     setPower(on: boolean, zone?: number, options?: SetOptions): Promise<void>;
     /**
+     * Send a set, and confirm it by reading the state back if its ack is missing.
+     *
+     * Only the write holds the TCP lock. Verification takes the lock once per
+     * query, so a settle pause never blocks polls or other HomeKit writes.
+     */
+    private setWithVerify;
+    /**
      * Query the absolute volume level (0–99) for the zone.
      *
      * Concurrent callers for the same zone share one in-flight query so a poll
@@ -199,8 +248,6 @@ export declare class ConcertClient {
      * volume query before failing — matching power-set resilience.
      */
     setVolume(level: number, zone?: number, options?: SetOptions): Promise<void>;
-    /** {@link setVolume}, bounded by an overall budget shared with verification. */
-    private setVolumeWithin;
     /**
      * Set volume, retrying politely while the receiver finishes waking.
      *
@@ -209,12 +256,13 @@ export declare class ConcertClient {
      * {@link WAKE_RETRY_TIMEOUT_MS}, so Shortcuts can Set Volume without a fixed Wait.
      * Each attempt takes the TCP lock briefly; the wait between attempts does not.
      */
-    setVolumeWhenReady(level: number, zone?: number): Promise<void>;
+    setVolumeWhenReady(level: number, zone?: number, options?: WhenReadyOptions): Promise<void>;
     /**
      * Retry `apply` on not-ready errors until the wake window closes.
      *
      * @param label - Subject of the debug lines, e.g. `Volume 57`
      * @param apply - Performs one attempt, bounded by the remaining budget
+     * @param intent - Stops the loop once a newer write replaces this one
      */
     private applyWhenReady;
     /**
@@ -234,15 +282,13 @@ export declare class ConcertClient {
      * @param source - Source id (`cd`), label (`CD`), or definition
      */
     setSource(source: SourceId | string | SourceDefinition, zone?: number, options?: SetOptions): Promise<void>;
-    /** {@link setSource}, bounded by an overall budget shared with verification. */
-    private setSourceWithin;
     /**
      * Select a source, retrying politely while the receiver finishes waking.
      *
      * Same wake window as {@link setVolumeWhenReady} so Shortcuts can Set Input
      * after power-on without a fixed Wait.
      */
-    setSourceWhenReady(source: SourceId | string | SourceDefinition, zone?: number): Promise<void>;
+    setSourceWhenReady(source: SourceId | string | SourceDefinition, zone?: number, options?: WhenReadyOptions): Promise<void>;
     /** Stop a wake-retry loop promptly when Homebridge is shutting down. */
     private assertNotClosed;
     /**
@@ -253,19 +299,11 @@ export declare class ConcertClient {
      * apply the change. Only re-checks pause. Each query re-acquires the TCP lock
      * on its own, so the pauses do not block other traffic.
      *
-     * @param describe - Label for debug logs
-     * @param matches - Reads current state and reports whether it matches
+     * @throws {SupersededError} when a newer write replaces this one mid-check
      */
     private verifyAfterMissingAck;
     /** Pause before re-checking; false when the budget ran out or we are closing. */
     private settleBeforeRecheck;
-    /**
-     * True when a follow-up query reports the state the set intended.
-     *
-     * @param read - Reads current state; acquires the TCP lock for itself
-     * @param expected - What the set asked the receiver to become
-     */
-    private verifyState;
     private assertOk;
     /**
      * Write one request frame on the shared control socket and resolve with the

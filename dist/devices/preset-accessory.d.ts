@@ -9,13 +9,8 @@
  * applies it, and setting Off is a no-op.
  */
 import type { CharacteristicValue } from 'homebridge';
+import { type WriteIntent } from '../api';
 import { SwitchAccessory } from './switch-accessory';
-/**
- * A Switch that reports whether the zone matches one configured target value.
- *
- * Off carries no instruction — it only means "not at this preset" — so a HomeKit
- * Off write snaps the characteristic back instead of changing the receiver.
- */
 export declare abstract class PresetSwitchAccessory extends SwitchAccessory {
     /** In-flight On write so HomeKit write storms share one command. */
     private setInFlight?;
@@ -25,10 +20,17 @@ export declare abstract class PresetSwitchAccessory extends SwitchAccessory {
     protected abstract get targetLabel(): string;
     /** What this preset polls (`volume`, `source`), used in skip logs. */
     protected abstract get presetKind(): string;
+    /**
+     * Start a write of this preset's kind on its zone.
+     *
+     * Any other preset of the same kind on the zone is superseded, so two scenes
+     * fired during a cold boot end on the one fired last.
+     */
+    protected abstract beginPresetWrite(): WriteIntent;
     /** One bounded attempt, sized to answer inside HAP's write budget. */
-    protected abstract applyPresetNow(timeoutMs: number): Promise<void>;
+    protected abstract applyPresetNow(timeoutMs: number, intent: WriteIntent): Promise<void>;
     /** Apply the preset, waiting out a cold wake. May run far longer than a write. */
-    protected abstract applyPresetWhenReady(): Promise<void>;
+    protected abstract applyPresetWhenReady(intent: WriteIntent): Promise<void>;
     /**
      * Set On applies the preset; set Off is a no-op.
      *

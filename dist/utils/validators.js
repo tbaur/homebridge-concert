@@ -10,6 +10,7 @@
  */
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.ConfigValidationError = void 0;
+exports.isRecord = isRecord;
 exports.forLog = forLog;
 exports.isValidHost = isValidHost;
 exports.accessoryIdentityKey = accessoryIdentityKey;
@@ -21,6 +22,10 @@ const node_net_1 = require("node:net");
 const protocol_1 = require("../api/protocol");
 const settings_1 = require("../settings");
 const types_1 = require("../types");
+/** Narrow data from outside the program to a plain object whose fields are unknown. */
+function isRecord(value) {
+    return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
 /**
  * Raised when accessory resolution fails. Keeps the individual messages so a
  * caller can report them separately instead of parsing one joined string.
@@ -92,61 +97,67 @@ function isValidHost(value) {
 }
 /** Stable identity key used for duplicate detection and UUID generation. */
 function accessoryIdentityKey(accessory) {
-    if (accessory.kind === 'volumePreset') {
-        return `z${accessory.zone}:vol:${accessory.volume}`;
+    switch (accessory.kind) {
+        case 'volumePreset':
+            return `z${accessory.zone}:vol:${accessory.volume}`;
+        case 'sourcePreset':
+            return `z${accessory.zone}:src:${accessory.source}`;
+        case 'power':
+            return `z${accessory.zone}:power`;
     }
-    if (accessory.kind === 'sourcePreset') {
-        return `z${accessory.zone}:src:${accessory.source}`;
-    }
-    return `z${accessory.zone}:power`;
 }
 /**
- * Validate the platform config.
+ * Validate the platform config exactly as Homebridge read it.
+ *
+ * Takes `unknown` because nothing has checked `config.json` yet; every field is
+ * narrowed here before use. Returns the resolved config when there are no errors.
  *
  * Fatal: missing/invalid `host`, missing/invalid `accessories`.
- * Non-fatal: out-of-range `port` or `refreshRate` — those produce warnings and
- * fall back/clamp via the resolvers.
+ * Non-fatal: out-of-range `port` or `refreshRate`. Those produce warnings and
+ * fall back or clamp via the resolvers.
  */
-function validateConfig(config) {
+function validateConfig(raw) {
     const errors = [];
     const warnings = [];
-    if (!config || typeof config !== 'object') {
+    if (!isRecord(raw)) {
         return { errors: ['Platform configuration is missing.'], warnings };
     }
-    if (!isNonEmptyString(config.host)) {
+    const { host, name, model, port } = raw;
+    const options = isRecord(raw.options) ? raw.options : {};
+    if (!isNonEmptyString(host)) {
         errors.push('host is required (IP address or hostname of the AudioControl Concert receiver).');
     }
-    else if (!isValidHost(config.host)) {
-        errors.push(`host "${forLog(config.host)}" is not a valid hostname or IP address `
+    else if (!isValidHost(host)) {
+        errors.push(`host "${forLog(host)}" is not a valid hostname or IP address `
             + '(do not include a port; use the port option instead).');
     }
-    if (config.name !== undefined && !isNonEmptyString(config.name)) {
+    if (name !== undefined && !isNonEmptyString(name)) {
         errors.push('name must be a non-empty string when provided.');
     }
-    else if (typeof config.name === 'string' && hasControlCharacters(config.name)) {
+    else if (typeof name === 'string' && hasControlCharacters(name)) {
         errors.push('name must not contain control characters.');
     }
     // `model` reaches both the startup log and the HomeKit Model characteristic.
     // HAP truncates a long string but does not strip control characters, so an
     // unchecked value here could forge log lines.
-    if (config.model !== undefined) {
-        if (typeof config.model !== 'string') {
+    if (model !== undefined) {
+        if (typeof model !== 'string') {
             errors.push('model must be a string when provided.');
         }
-        else if (hasControlCharacters(config.model)) {
+        else if (hasControlCharacters(model)) {
             errors.push('model must not contain control characters.');
         }
-        else if (config.model.trim().length > settings_1.MAX_ACCESSORY_TEXT_LENGTH) {
+        else if (model.trim().length > settings_1.MAX_ACCESSORY_TEXT_LENGTH) {
             warnings.push(`model is longer than ${settings_1.MAX_ACCESSORY_TEXT_LENGTH} characters; `
                 + 'HomeKit will truncate it.');
         }
     }
-    if (config.port !== undefined) {
-        if (!isValidPort(config.port)) {
-            warnings.push(`port ${forLog(config.port)} is invalid; using default ${settings_1.DEFAULT_CONTROL_PORT}.`);
+    if (port !== undefined) {
+        if (!isValidPort(port)) {
+            warnings.push(`port ${forLog(port)} is invalid; using default ${settings_1.DEFAULT_CONTROL_PORT}.`);
         }
     }
-    const refreshRate = config.options?.refreshRate;
+    const { refreshRate } = options;
     if (refreshRate !== undefined) {
         if (typeof refreshRate !== 'number' || !Number.isInteger(refreshRate)) {
             warnings.push(`options.refreshRate ${forLog(refreshRate)} is invalid; using default ${settings_1.DEFAULT_REFRESH_RATE_SEC}.`);
@@ -159,12 +170,14 @@ function validateConfig(config) {
             warnings.push(`options.refreshRate ${refreshRate}s is above the ${settings_1.MAX_REFRESH_RATE_SEC}s maximum; it will be clamped.`);
         }
     }
-    if (!Array.isArray(config.accessories) || config.accessories.length === 0) {
+    const accessories = [];
+    if (!Array.isArray(raw.accessories) || raw.accessories.length === 0) {
         errors.push('accessories is required and must contain at least one entry.');
     }
     else {
         const seen = new Set();
-        config.accessories.forEach((entry, index) => {
+        const entries = raw.accessories;
+        entries.forEach((entry, index) => {
             const label = `accessories[${index}]`;
             const resolved = tryResolveAccessory(entry, label, errors);
             if (!resolved) {
@@ -176,23 +189,43 @@ function validateConfig(config) {
             }
             else {
                 seen.add(key);
+                accessories.push(resolved);
             }
         });
     }
-    return { errors, warnings };
+    if (errors.length > 0 || !isNonEmptyString(host)) {
+        return { errors, warnings };
+    }
+    return {
+        errors,
+        warnings,
+        config: {
+            name: typeof name === 'string' ? name : settings_1.PLATFORM_NAME,
+            host: host.trim(),
+            port: resolvePort(port),
+            model: (typeof model === 'string' ? model.trim() : '') || settings_1.DEFAULT_MODEL,
+            refreshRateSec: resolveRefreshRateSec(refreshRate, settings_1.DEFAULT_REFRESH_RATE_SEC),
+            pagerdutySignals: options.pagerdutySignals === true,
+            accessories,
+        },
+    };
 }
 /**
- * Resolve and validate accessories after `validateConfig` has reported no errors.
+ * Resolve and validate the `accessories` entries of a raw platform config.
  *
  * Zone defaults to 1 when omitted. An explicit zone other than 1 or 2 is fatal
- * and throws rather than being silently defaulted.
+ * and throws rather than being silently defaulted. {@link validateConfig}
+ * already returns these; this exists for callers that only need the entries.
  *
  * @throws {ConfigValidationError} when any entry fails to resolve
  */
-function resolveAccessories(config) {
+function resolveAccessories(raw) {
     const errors = [];
     const resolved = [];
-    for (const [index, entry] of (config.accessories ?? []).entries()) {
+    const entries = isRecord(raw) && Array.isArray(raw.accessories)
+        ? raw.accessories
+        : [];
+    for (const [index, entry] of entries.entries()) {
         const accessory = tryResolveAccessory(entry, `accessories[${index}]`, errors);
         if (accessory) {
             resolved.push(accessory);
@@ -204,25 +237,26 @@ function resolveAccessories(config) {
     return resolved;
 }
 function tryResolveAccessory(entry, label, errors) {
-    if (!entry || typeof entry !== 'object') {
+    if (!isRecord(entry)) {
         errors.push(`${label} must be an object.`);
         return undefined;
     }
-    if (!(0, types_1.isAccessoryKind)(entry.type)) {
+    const { type, name } = entry;
+    if (!(0, types_1.isAccessoryKind)(type)) {
         errors.push(`${label}.type must be "power", "volumePreset", or "sourcePreset".`);
         return undefined;
     }
-    if (!isNonEmptyString(entry.name)) {
+    if (!isNonEmptyString(name)) {
         errors.push(`${label}.name is required.`);
         return undefined;
     }
     // The name becomes a HomeKit display name and appears in every log line for
     // this accessory, so reject control characters rather than sanitizing them.
-    if (hasControlCharacters(entry.name)) {
+    if (hasControlCharacters(name)) {
         errors.push(`${label}.name must not contain control characters.`);
         return undefined;
     }
-    if (entry.name.trim().length > settings_1.MAX_ACCESSORY_TEXT_LENGTH) {
+    if (name.trim().length > settings_1.MAX_ACCESSORY_TEXT_LENGTH) {
         errors.push(`${label}.name must be ${settings_1.MAX_ACCESSORY_TEXT_LENGTH} characters or fewer `
             + '(HomeKit truncates longer names and warns on every restart).');
         return undefined;
@@ -235,14 +269,14 @@ function tryResolveAccessory(entry, label, errors) {
         }
         zone = entry.zone;
     }
-    if (entry.type === 'power') {
+    if (type === 'power') {
         return {
             kind: 'power',
-            name: entry.name.trim(),
+            name: name.trim(),
             zone,
         };
     }
-    if (entry.type === 'sourcePreset') {
+    if (type === 'sourcePreset') {
         if (!isNonEmptyString(entry.source)) {
             errors.push(`${label}.source is required for sourcePreset `
                 + `(one of: ${protocol_1.SOURCE_LABELS.join(', ')}).`);
@@ -260,24 +294,25 @@ function tryResolveAccessory(entry, label, errors) {
         }
         return {
             kind: 'sourcePreset',
-            name: entry.name.trim(),
+            name: name.trim(),
             zone,
             source: definition.id,
         };
     }
-    if (typeof entry.volume !== 'number'
-        || !Number.isInteger(entry.volume)
-        || entry.volume < settings_1.MIN_VOLUME
-        || entry.volume > settings_1.MAX_VOLUME) {
+    const { volume } = entry;
+    if (typeof volume !== 'number'
+        || !Number.isInteger(volume)
+        || volume < settings_1.MIN_VOLUME
+        || volume > settings_1.MAX_VOLUME) {
         errors.push(`${label}.volume is required for volumePreset and must be an integer `
             + `${settings_1.MIN_VOLUME}–${settings_1.MAX_VOLUME}.`);
         return undefined;
     }
     return {
         kind: 'volumePreset',
-        name: entry.name.trim(),
+        name: name.trim(),
         zone,
-        volume: entry.volume,
+        volume,
     };
 }
 /** True when `port` is an integer in the valid TCP range. */

@@ -15,10 +15,11 @@ export {
   ConfigValidationError,
   accessoryIdentityKey,
   forLog,
+  isRecord,
   isValidHost,
   resolveAccessories,
   resolvePort,
   resolveRefreshRateSec,
   validateConfig,
 } from './validators'
-export type { ConfigValidationResult } from './validators'
+export type { ConfigValidationResult, ValidatedConfig } from './validators'
