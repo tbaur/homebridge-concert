@@ -13,24 +13,25 @@ A checklist of what is built. What a Home app user sees, including every log lin
 - ✅ Source preset (`type: sourcePreset`). On when the zone is on a configured input (for example CD). Set On selects it. Set Off leaves the input alone
 - ✅ As many switches as you need on one receiver, each aimed at Zone 1 or Zone 2
 - ✅ Zone 2 "follow Zone 1" is read through Zone 1, so a Zone 2 source switch still tracks the input you hear
-- ✅ `DISPLAY` is Zone 1 only. The plugin rejects it on Zone 2 and will not start
-- ✅ One receiver per Homebridge. A second receiver needs its own Homebridge
+- ✅ `DISPLAY` is Zone 1 only. The plugin rejects it on Zone 2 and will not start. The XR-4 has no Zone 2
+- ✅ One receiver per Homebridge. A second `Concert` block logs an error and does not start. A second receiver needs its own Homebridge
 
 ### Reliability
 
 - ✅ LAN control on TCP port 50000. One connection stays open and is reused. A request with no reply after 1 second is sent again on the same connection. The connection is dropped only if the receiver closes it or nothing answers for 5 seconds
 - ✅ Commands run one at a time, so standby does not see overlapping sessions
 - ✅ Polling, default every 90 seconds. Below 5 seconds falls back to 90. Above 86400 seconds is clamped. Connect and response waits are 5 seconds each
-- ✅ A volume or source On shows On in HomeKit immediately and keeps trying for up to 60 seconds while the receiver wakes. The "receiver is not ready" log waits until that wake has already taken 30 seconds
-- ✅ The switch stays On only after a later read agrees with the set. An acknowledgement on its own is not enough
+- ✅ A volume or source On shows On in HomeKit immediately, and reads keep reporting On, while the plugin keeps trying for up to 60 seconds as the receiver wakes. The "receiver is not ready" log waits until that wake has already taken 30 seconds
+- ✅ A set counts as done only when the receiver acknowledges the exact command that was sent, reports the new state, or reads back that state after a reply went missing. A reply that reports a different state, or acknowledges a different command, does not count. Every switch is re-read after a set
+- ✅ The last tap wins. A newer write of the same kind on the same zone stops an older one that is still retrying, and standby stops volume and input retries on that zone
 - ✅ A host that refuses the connection, or cannot be resolved, fails the set immediately instead of using up the 60 second wake window
 - ✅ No Response until the receiver has been read, and again after three failed polls. One failure keeps the last known state
-- ✅ Volume and source presets report Off while the zone is in standby
+- ✅ Volume and source presets report Off while the zone is in standby, including on a zone with no power switch
 - ✅ Turning one preset On re-reads the others, so two volume levels or two inputs are never both On
 - ✅ A bad config leaves cached switches registered, so rooms, scenes, and automations survive a typo
 - ✅ Identity is the switch type, zone, and volume or source. The receiver's address is not part of it, so an IP change keeps the switches. Accessories cached under the older address-based identity are adopted on upgrade
 - ✅ Renaming a switch stays in place. Changing a preset's volume or source creates a new accessory and drops that switch's room and automations
-- ✅ After repeated connection failures, polling pauses. The pause starts at 30 seconds and doubles, up to 10 minutes. A HomeKit set still tries
+- ✅ After repeated connection failures, polling pauses. The pause starts at 30 seconds and doubles, up to 10 minutes. A HomeKit set still tries. Any reply ends the pause, including a rejected command
 - ✅ The first poll failure in a streak is a warning. Later ones stay at debug for an hour, then warn again
 - ✅ Optional PagerDuty (`options.pagerdutySignals`, off by default): `receiver-offline` after 3 poll cycles that dialed the receiver and got no reply. A rejected command or a standby reply clears it. A paused poll does not count. Needs Node 22.13 or later. On an older Node 22 the plugin still runs and skips the page. See [PagerDuty](README-DETAILED.md#pagerduty)
 - ✅ A missing host, an empty accessory list, a name longer than 64 characters, or a duplicate identity is fatal. A bad port or refresh rate warns and uses the default or the clamp

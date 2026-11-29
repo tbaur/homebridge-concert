@@ -36,15 +36,14 @@ module.exports = {
   },
   // Barrels are listed individually: a blanket `!src/**/index.ts` also excluded
   // `src/index.ts` (the plugin entry point) and `src/errors/index.ts`, both of
-  // which carry real logic.
+  // which carry real logic. `src/types/index.ts` and `src/settings.ts` are
+  // measured too: they hold `isAccessoryKind` and `readPluginVersion`.
   collectCoverageFrom: [
     'src/**/*.ts',
     '!src/**/*.d.ts',
     '!src/api/index.ts',
     '!src/devices/index.ts',
-    '!src/types/index.ts',
     '!src/utils/index.ts',
-    '!src/settings.ts',
   ],
 
   testMatch: [

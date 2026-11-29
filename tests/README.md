@@ -2,7 +2,6 @@
 
 ```bash
 npm test               # all tests with coverage
-npm run test:unit      # unit tests only
 ```
 
 - Tests must run with `NODE_ENV=test` (enforced by `tests/setup.js`).

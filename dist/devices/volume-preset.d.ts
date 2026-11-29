@@ -7,7 +7,7 @@
  * @fileoverview HomeKit Switch for a configured absolute volume preset.
  */
 import type { PlatformAccessory } from 'homebridge';
-import type { ConcertClient } from '../api';
+import type { ConcertClient, WriteIntent } from '../api';
 import { PresetSwitchAccessory } from './preset-accessory';
 import type { StateObservation } from './switch-accessory';
 import type ConcertPlatform from '../platform';
@@ -22,8 +22,9 @@ export declare class VolumePresetAccessory extends PresetSwitchAccessory {
     constructor(platform: ConcertPlatform, accessory: PlatformAccessory, client: ConcertClient);
     protected get targetLabel(): string;
     protected get presetKind(): string;
-    protected applyPresetNow(timeoutMs: number): Promise<void>;
-    protected applyPresetWhenReady(): Promise<void>;
+    protected beginPresetWrite(): WriteIntent;
+    protected applyPresetNow(timeoutMs: number, intent: WriteIntent): Promise<void>;
+    protected applyPresetWhenReady(intent: WriteIntent): Promise<void>;
     protected observeState(): Promise<StateObservation>;
     protected isZoneInStandby(): boolean;
 }

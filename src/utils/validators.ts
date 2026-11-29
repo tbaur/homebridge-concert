@@ -17,6 +17,7 @@ import {
 } from '../api/protocol'
 import {
   DEFAULT_CONTROL_PORT,
+  DEFAULT_MODEL,
   DEFAULT_REFRESH_RATE_SEC,
   DEFAULT_ZONE,
   MAX_ACCESSORY_TEXT_LENGTH,
@@ -27,23 +28,42 @@ import {
   MIN_REFRESH_RATE_SEC,
   MIN_TCP_PORT,
   MIN_VOLUME,
+  PLATFORM_NAME,
 } from '../settings'
 import { isAccessoryKind } from '../types'
-import type {
-  ConcertAccessoryConfig,
-  ConcertPlatformConfig,
-  ResolvedAccessory,
-} from '../types'
+import type { ResolvedAccessory } from '../types'
+
+/** A platform config that passed validation, with every default applied. */
+export interface ValidatedConfig {
+  /** Platform name for the startup log. */
+  name: string
+  /** Receiver address, trimmed. */
+  host: string
+  port: number
+  /** Model shown in HomeKit Accessory Information. */
+  model: string
+  refreshRateSec: number
+  pagerdutySignals: boolean
+  accessories: ResolvedAccessory[]
+}
 
 /**
  * Outcome of validating the platform config.
  *
- * `errors` are fatal — the plugin cannot start. `warnings` are non-fatal — the
- * plugin starts but a value was missing/out of range and a default/clamp was applied.
+ * `errors` are fatal: the plugin cannot start. `warnings` are not: the plugin
+ * starts, but a value was missing or out of range and a default or clamp was
+ * applied.
  */
 export interface ConfigValidationResult {
   errors: string[]
   warnings: string[]
+  /** The usable config. Present only when `errors` is empty. */
+  config?: ValidatedConfig
+}
+
+/** Narrow data from outside the program to a plain object whose fields are unknown. */
+export function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
 /**
@@ -126,54 +146,60 @@ export function isValidHost(value: string): boolean {
 
 /** Stable identity key used for duplicate detection and UUID generation. */
 export function accessoryIdentityKey(accessory: ResolvedAccessory): string {
-  if (accessory.kind === 'volumePreset') {
-    return `z${accessory.zone}:vol:${accessory.volume}`
+  switch (accessory.kind) {
+    case 'volumePreset':
+      return `z${accessory.zone}:vol:${accessory.volume}`
+    case 'sourcePreset':
+      return `z${accessory.zone}:src:${accessory.source}`
+    case 'power':
+      return `z${accessory.zone}:power`
   }
-  if (accessory.kind === 'sourcePreset') {
-    return `z${accessory.zone}:src:${accessory.source}`
-  }
-  return `z${accessory.zone}:power`
 }
 
 /**
- * Validate the platform config.
+ * Validate the platform config exactly as Homebridge read it.
+ *
+ * Takes `unknown` because nothing has checked `config.json` yet; every field is
+ * narrowed here before use. Returns the resolved config when there are no errors.
  *
  * Fatal: missing/invalid `host`, missing/invalid `accessories`.
- * Non-fatal: out-of-range `port` or `refreshRate` — those produce warnings and
- * fall back/clamp via the resolvers.
+ * Non-fatal: out-of-range `port` or `refreshRate`. Those produce warnings and
+ * fall back or clamp via the resolvers.
  */
-export function validateConfig(config: ConcertPlatformConfig | undefined): ConfigValidationResult {
+export function validateConfig(raw: unknown): ConfigValidationResult {
   const errors: string[] = []
   const warnings: string[] = []
 
-  if (!config || typeof config !== 'object') {
+  if (!isRecord(raw)) {
     return { errors: ['Platform configuration is missing.'], warnings }
   }
+  const { host, name, model, port } = raw
+  const options = isRecord(raw.options) ? raw.options : {}
 
-  if (!isNonEmptyString(config.host)) {
+  if (!isNonEmptyString(host)) {
     errors.push('host is required (IP address or hostname of the AudioControl Concert receiver).')
-  } else if (!isValidHost(config.host)) {
+  } else if (!isValidHost(host)) {
     errors.push(
-      `host "${forLog(config.host)}" is not a valid hostname or IP address `
+      `host "${forLog(host)}" is not a valid hostname or IP address `
       + '(do not include a port; use the port option instead).',
     )
   }
 
-  if (config.name !== undefined && !isNonEmptyString(config.name)) {
+  if (name !== undefined && !isNonEmptyString(name)) {
     errors.push('name must be a non-empty string when provided.')
-  } else if (typeof config.name === 'string' && hasControlCharacters(config.name)) {
+  } else if (typeof name === 'string' && hasControlCharacters(name)) {
     errors.push('name must not contain control characters.')
   }
 
   // `model` reaches both the startup log and the HomeKit Model characteristic.
   // HAP truncates a long string but does not strip control characters, so an
   // unchecked value here could forge log lines.
-  if (config.model !== undefined) {
-    if (typeof config.model !== 'string') {
+  if (model !== undefined) {
+    if (typeof model !== 'string') {
       errors.push('model must be a string when provided.')
-    } else if (hasControlCharacters(config.model)) {
+    } else if (hasControlCharacters(model)) {
       errors.push('model must not contain control characters.')
-    } else if (config.model.trim().length > MAX_ACCESSORY_TEXT_LENGTH) {
+    } else if (model.trim().length > MAX_ACCESSORY_TEXT_LENGTH) {
       warnings.push(
         `model is longer than ${MAX_ACCESSORY_TEXT_LENGTH} characters; `
         + 'HomeKit will truncate it.',
@@ -181,13 +207,13 @@ export function validateConfig(config: ConcertPlatformConfig | undefined): Confi
     }
   }
 
-  if (config.port !== undefined) {
-    if (!isValidPort(config.port)) {
-      warnings.push(`port ${forLog(config.port)} is invalid; using default ${DEFAULT_CONTROL_PORT}.`)
+  if (port !== undefined) {
+    if (!isValidPort(port)) {
+      warnings.push(`port ${forLog(port)} is invalid; using default ${DEFAULT_CONTROL_PORT}.`)
     }
   }
 
-  const refreshRate = config.options?.refreshRate
+  const { refreshRate } = options
   if (refreshRate !== undefined) {
     if (typeof refreshRate !== 'number' || !Number.isInteger(refreshRate)) {
       warnings.push(
@@ -205,11 +231,13 @@ export function validateConfig(config: ConcertPlatformConfig | undefined): Confi
     }
   }
 
-  if (!Array.isArray(config.accessories) || config.accessories.length === 0) {
+  const accessories: ResolvedAccessory[] = []
+  if (!Array.isArray(raw.accessories) || raw.accessories.length === 0) {
     errors.push('accessories is required and must contain at least one entry.')
   } else {
     const seen = new Set<string>()
-    config.accessories.forEach((entry, index) => {
+    const entries: readonly unknown[] = raw.accessories
+    entries.forEach((entry, index) => {
       const label = `accessories[${index}]`
       const resolved = tryResolveAccessory(entry, label, errors)
       if (!resolved) {
@@ -220,25 +248,45 @@ export function validateConfig(config: ConcertPlatformConfig | undefined): Confi
         errors.push(`${label} duplicates another accessory (${key}).`)
       } else {
         seen.add(key)
+        accessories.push(resolved)
       }
     })
   }
 
-  return { errors, warnings }
+  if (errors.length > 0 || !isNonEmptyString(host)) {
+    return { errors, warnings }
+  }
+  return {
+    errors,
+    warnings,
+    config: {
+      name: typeof name === 'string' ? name : PLATFORM_NAME,
+      host: host.trim(),
+      port: resolvePort(port),
+      model: (typeof model === 'string' ? model.trim() : '') || DEFAULT_MODEL,
+      refreshRateSec: resolveRefreshRateSec(refreshRate, DEFAULT_REFRESH_RATE_SEC),
+      pagerdutySignals: options.pagerdutySignals === true,
+      accessories,
+    },
+  }
 }
 
 /**
- * Resolve and validate accessories after `validateConfig` has reported no errors.
+ * Resolve and validate the `accessories` entries of a raw platform config.
  *
  * Zone defaults to 1 when omitted. An explicit zone other than 1 or 2 is fatal
- * and throws rather than being silently defaulted.
+ * and throws rather than being silently defaulted. {@link validateConfig}
+ * already returns these; this exists for callers that only need the entries.
  *
  * @throws {ConfigValidationError} when any entry fails to resolve
  */
-export function resolveAccessories(config: ConcertPlatformConfig): ResolvedAccessory[] {
+export function resolveAccessories(raw: unknown): ResolvedAccessory[] {
   const errors: string[] = []
   const resolved: ResolvedAccessory[] = []
-  for (const [index, entry] of (config.accessories ?? []).entries()) {
+  const entries: readonly unknown[] = isRecord(raw) && Array.isArray(raw.accessories)
+    ? raw.accessories
+    : []
+  for (const [index, entry] of entries.entries()) {
     const accessory = tryResolveAccessory(entry, `accessories[${index}]`, errors)
     if (accessory) {
       resolved.push(accessory)
@@ -251,33 +299,34 @@ export function resolveAccessories(config: ConcertPlatformConfig): ResolvedAcces
 }
 
 function tryResolveAccessory(
-  entry: ConcertAccessoryConfig | undefined,
+  entry: unknown,
   label: string,
   errors: string[],
 ): ResolvedAccessory | undefined {
-  if (!entry || typeof entry !== 'object') {
+  if (!isRecord(entry)) {
     errors.push(`${label} must be an object.`)
     return undefined
   }
+  const { type, name } = entry
 
-  if (!isAccessoryKind(entry.type)) {
+  if (!isAccessoryKind(type)) {
     errors.push(`${label}.type must be "power", "volumePreset", or "sourcePreset".`)
     return undefined
   }
 
-  if (!isNonEmptyString(entry.name)) {
+  if (!isNonEmptyString(name)) {
     errors.push(`${label}.name is required.`)
     return undefined
   }
 
   // The name becomes a HomeKit display name and appears in every log line for
   // this accessory, so reject control characters rather than sanitizing them.
-  if (hasControlCharacters(entry.name)) {
+  if (hasControlCharacters(name)) {
     errors.push(`${label}.name must not contain control characters.`)
     return undefined
   }
 
-  if (entry.name.trim().length > MAX_ACCESSORY_TEXT_LENGTH) {
+  if (name.trim().length > MAX_ACCESSORY_TEXT_LENGTH) {
     errors.push(
       `${label}.name must be ${MAX_ACCESSORY_TEXT_LENGTH} characters or fewer `
       + '(HomeKit truncates longer names and warns on every restart).',
@@ -294,15 +343,15 @@ function tryResolveAccessory(
     zone = entry.zone
   }
 
-  if (entry.type === 'power') {
+  if (type === 'power') {
     return {
       kind: 'power',
-      name: entry.name.trim(),
+      name: name.trim(),
       zone,
     }
   }
 
-  if (entry.type === 'sourcePreset') {
+  if (type === 'sourcePreset') {
     if (!isNonEmptyString(entry.source)) {
       errors.push(
         `${label}.source is required for sourcePreset `
@@ -326,17 +375,18 @@ function tryResolveAccessory(
     }
     return {
       kind: 'sourcePreset',
-      name: entry.name.trim(),
+      name: name.trim(),
       zone,
       source: definition.id,
     }
   }
 
+  const { volume } = entry
   if (
-    typeof entry.volume !== 'number'
-    || !Number.isInteger(entry.volume)
-    || entry.volume < MIN_VOLUME
-    || entry.volume > MAX_VOLUME
+    typeof volume !== 'number'
+    || !Number.isInteger(volume)
+    || volume < MIN_VOLUME
+    || volume > MAX_VOLUME
   ) {
     errors.push(
       `${label}.volume is required for volumePreset and must be an integer `
@@ -347,9 +397,9 @@ function tryResolveAccessory(
 
   return {
     kind: 'volumePreset',
-    name: entry.name.trim(),
+    name: name.trim(),
     zone,
-    volume: entry.volume,
+    volume,
   }
 }
 
@@ -362,7 +412,7 @@ function isValidPort(port: unknown): port is number {
 }
 
 /** Resolve a usable TCP port, falling back to the AudioControl default. */
-export function resolvePort(port: number | undefined): number {
+export function resolvePort(port: unknown): number {
   return isValidPort(port) ? port : DEFAULT_CONTROL_PORT
 }
 
@@ -372,7 +422,7 @@ export function resolvePort(port: number | undefined): number {
  * Out-of-range values fall back to `fallback` (below minimum / non-integer) or
  * are clamped to {@link MAX_REFRESH_RATE_SEC} (above maximum).
  */
-export function resolveRefreshRateSec(refreshRate: number | undefined, fallback: number): number {
+export function resolveRefreshRateSec(refreshRate: unknown, fallback: number): number {
   if (typeof refreshRate !== 'number' || !Number.isInteger(refreshRate)) {
     return fallback
   }

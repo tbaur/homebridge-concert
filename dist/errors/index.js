@@ -8,7 +8,7 @@
  * @fileoverview Typed errors for Concert protocol I/O.
  */
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.ProtocolError = exports.ConnectionError = void 0;
+exports.ProtocolError = exports.SupersededError = exports.ClientClosedError = exports.ConnectionError = void 0;
 /** TCP connect / write / timeout failure talking to the receiver. */
 class ConnectionError extends Error {
     /**
@@ -23,6 +23,33 @@ class ConnectionError extends Error {
     }
 }
 exports.ConnectionError = ConnectionError;
+/**
+ * The client was closed, normally because Homebridge is shutting down.
+ *
+ * A subclass of {@link ConnectionError} so every existing transport check still
+ * applies, but callers can tell a deliberate shutdown from a failure and keep
+ * it out of the error log.
+ */
+class ClientClosedError extends ConnectionError {
+    constructor(message) {
+        super(message);
+        this.name = 'ClientClosedError';
+    }
+}
+exports.ClientClosedError = ClientClosedError;
+/**
+ * A newer HomeKit write of the same kind on the same zone replaced this one.
+ *
+ * The older write is stopped before it is sent again, so it cannot land after
+ * the newer one and undo it.
+ */
+class SupersededError extends Error {
+    constructor(message) {
+        super(message);
+        this.name = 'SupersededError';
+    }
+}
+exports.SupersededError = SupersededError;
 /** The receiver replied with a non-success answer code or an unreadable frame. */
 class ProtocolError extends Error {
     /** Present when the error came from a parsed non-OK answer code. */

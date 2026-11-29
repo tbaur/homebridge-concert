@@ -37,6 +37,7 @@ import {
   isSourceFollowZone1,
   parseSource,
   parseVolume,
+  rc5PayloadOf,
   tryParseResponse,
 } from '../../src/api/protocol'
 
@@ -58,6 +59,17 @@ describe('buildRequest', () => {
 
   it('rejects oversized data', () => {
     expect(() => buildRequest(1, 0x00, Buffer.alloc(256))).toThrow(RangeError)
+  })
+})
+
+describe('rc5PayloadOf', () => {
+  it('returns the system and command bytes of an RC5 request', () => {
+    expect([...(rc5PayloadOf(buildPowerOn(2)) ?? [])]).toEqual([RC5_SYSTEM_ZONE2, RC5_POWER_ON])
+  })
+
+  it('returns undefined for any other request', () => {
+    expect(rc5PayloadOf(buildPowerQuery(1))).toBeUndefined()
+    expect(rc5PayloadOf(buildVolumeSet(1, 40))).toBeUndefined()
   })
 })
 

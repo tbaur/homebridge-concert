@@ -11,6 +11,7 @@
  */
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.SwitchAccessory = void 0;
+const errors_1 = require("../errors");
 const settings_1 = require("../settings");
 const utils_1 = require("../utils");
 /**
@@ -36,6 +37,11 @@ class SwitchAccessory {
     lastPollFailureWarnAt = 0;
     /** A set that outlived its HomeKit write and is still completing. */
     backgroundSet;
+    /**
+     * The value that background set will produce, and the set it belongs to.
+     * HomeKit was told the write succeeded, so reads report this until it lands.
+     */
+    pendingTarget;
     /**
      * Bumped only by HomeKit sets. A refresh that started before a set must not
      * overwrite that set; a set is only discarded by a newer set.
@@ -192,6 +198,21 @@ class SwitchAccessory {
             onApplied();
         }
         catch (error) {
+            if (error instanceof errors_1.SupersededError) {
+                this.platform.log.debug(`${this.displayName}: write replaced by a newer one`);
+                // A newer write on this switch settles the value itself. A write on
+                // another switch does not, and HAP is about to store the value that was
+                // tapped here, so put back what the receiver actually holds.
+                if (mySet === this.setGeneration) {
+                    this.snapCharacteristic(this.isOn);
+                }
+                return;
+            }
+            if (error instanceof errors_1.ClientClosedError) {
+                // Homebridge is shutting down; this is not a fault worth an error line.
+                this.platform.log.debug(`${this.displayName}: set stopped: ${(0, utils_1.describeError)(error)}`);
+                throw this.hapError(error);
+            }
             this.platform.log.error(`${this.displayName}: set failed: ${(0, utils_1.describeError)(error)}`);
             this.platform.log.debug((0, utils_1.describeErrorStack)(error));
             // Revert the characteristic so HomeKit does not show a lying state. HAP
@@ -238,8 +259,11 @@ class SwitchAccessory {
      * own grace period and discards whatever the handler eventually returns, so a
      * receiver that needs ~20s to wake can never be waited out inside the write.
      * The write is acknowledged and the real outcome pushed to HomeKit when known.
+     *
+     * @param target - The On value the set will produce, reported to HomeKit
+     *   reads until the set finishes
      */
-    completeInBackground(describe, run, onApplied) {
+    completeInBackground(describe, target, run, onApplied) {
         const mySet = this.setGeneration;
         const settle = async () => {
             try {
@@ -250,6 +274,17 @@ class SwitchAccessory {
             }
             catch (error) {
                 if (mySet !== this.setGeneration) {
+                    return;
+                }
+                if (error instanceof errors_1.SupersededError) {
+                    // Another switch's write replaced this one. HomeKit still shows the
+                    // value that was tapped here, so put back the real one.
+                    this.platform.log.debug(`${this.displayName}: ${describe} replaced by a newer write`);
+                    this.pushCharacteristic(this.isOn);
+                    return;
+                }
+                if (error instanceof errors_1.ClientClosedError) {
+                    this.platform.log.debug(`${this.displayName}: ${describe} stopped: ${(0, utils_1.describeError)(error)}`);
                     return;
                 }
                 this.platform.log.error(`${this.displayName}: ${describe} did not complete: ${(0, utils_1.describeError)(error)}`);
@@ -267,11 +302,19 @@ class SwitchAccessory {
             .finally(() => {
             if (this.backgroundSet === pending) {
                 this.backgroundSet = undefined;
+                this.pendingTarget = undefined;
             }
         });
         this.backgroundSet = pending;
+        this.pendingTarget = { generation: mySet, on: target };
     }
     handleGetOn() {
+        // HomeKit was told this write succeeded. Answering a read with the old
+        // value would flip the tile back, and a Shortcut would act on it.
+        const pending = this.pendingTarget;
+        if (pending !== undefined && pending.generation === this.setGeneration) {
+            return pending.on;
+        }
         if (!this.hasObservedState) {
             // Reporting "No Response" beats answering with a fabricated Off that an
             // automation might act on before the first poll completes.

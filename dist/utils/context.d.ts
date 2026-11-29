@@ -9,14 +9,15 @@
 import type { PlatformAccessory } from 'homebridge';
 import type { AccessoryContext } from '../types';
 /**
- * Read an accessory's context, checking the fields the handlers depend on.
+ * Read an accessory's context, checking every field the handlers depend on.
  *
- * `PlatformAccessory.context` is `any`-shaped data deserialized from Homebridge's
- * on-disk cache, so it can predate the running plugin version. Asserting the
- * type instead of checking it let a cache without `zone` silently fall back to
- * zone 1, quietly pointing a zone-2 accessory at the main zone.
+ * `PlatformAccessory.context` is data deserialized from Homebridge's on-disk
+ * cache, so it can predate the running plugin version. It is narrowed field by
+ * field rather than cast: asserting the type let a cache without `zone`
+ * silently fall back to zone 1, quietly pointing a zone-2 accessory at the
+ * main zone.
  *
- * @throws {Error} when a required field is missing or malformed
+ * @throws {Error} when `kind` or `zone` is missing or malformed
  */
 export declare function parseAccessoryContext(accessory: PlatformAccessory): AccessoryContext;
 //# sourceMappingURL=context.d.ts.map

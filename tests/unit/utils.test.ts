@@ -79,6 +79,35 @@ describe('parseAccessoryContext', () => {
     expect(context.model).toBe('Concert XR-6')
   })
 
+  it('narrows every cached field instead of trusting the cache', () => {
+    const context = parseAccessoryContext(accessoryWithContext({
+      kind: 'volumePreset',
+      zone: 1,
+      host: 42,
+      port: '50000',
+      serialNumber: ['not', 'a', 'string'],
+      volume: '40',
+      source: 7,
+      adoptedLegacyUuid: 'yes',
+    }))
+    expect(context).toEqual({
+      kind: 'volumePreset',
+      zone: 1,
+      host: '',
+      port: 50_000,
+      model: DEFAULT_MODEL,
+      serialNumber: '',
+      volume: undefined,
+      source: undefined,
+      adoptedLegacyUuid: false,
+    })
+  })
+
+  it('escapes cache values that it echoes into an error', () => {
+    expect(() => parseAccessoryContext(accessoryWithContext({ kind: 'mute\nforged', zone: 1 })))
+      .toThrow('unknown kind "mute�forged"')
+  })
+
   it('rejects a missing context', () => {
     expect(() => parseAccessoryContext(accessoryWithContext(undefined)))
       .toThrow(/context is missing/)

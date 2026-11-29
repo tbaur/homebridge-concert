@@ -5,11 +5,15 @@
  * See LICENSE file for full license text
  */
 
+import { EventEmitter } from 'node:events'
+import type net from 'node:net'
+
 import type { PlatformAccessory } from 'homebridge'
 
+import { ConcertClient as RealConcertClient } from '../../src/api/client'
 import { ANSWER_INVALID_STATE } from '../../src/api/protocol'
 import { VolumePresetAccessory } from '../../src/devices/volume-preset'
-import { ProtocolError } from '../../src/errors'
+import { ClientClosedError, ConnectionError, ProtocolError, SupersededError } from '../../src/errors'
 import {
   HOMEKIT_WRITE_BUDGET_MS,
   STATE_FRESHNESS_MS,
@@ -17,6 +21,7 @@ import {
 } from '../../src/settings'
 import type { ConcertClient } from '../../src/api'
 import type ConcertPlatform from '../../src/platform'
+import { writeIntentStubs } from './fake-client'
 
 const HAPStatus = {
   SERVICE_COMMUNICATION_FAILURE: -70402,
@@ -33,6 +38,7 @@ class FakeHapStatusError extends Error {
 /** Minimal client mock; tests override methods as needed. */
 function mockClient(overrides: Record<string, unknown> = {}): ConcertClient {
   return {
+    ...writeIntentStubs(),
     // The bounded foreground attempt; the wake retry runs in the background.
     setVolume: jest.fn().mockResolvedValue(undefined),
     setVolumeWhenReady: jest.fn().mockResolvedValue(undefined),
@@ -137,7 +143,7 @@ describe('VolumePresetAccessory', () => {
     expect(client.setVolume).toHaveBeenCalledWith(
       57,
       1,
-      { timeoutMs: HOMEKIT_WRITE_BUDGET_MS },
+      { timeoutMs: HOMEKIT_WRITE_BUDGET_MS, intent: expect.objectContaining({ kind: 'volume', zone: 1 }) },
     )
     expect(client.setVolumeWhenReady).not.toHaveBeenCalled()
     expect(platform.log.info).toHaveBeenCalledWith('XR-8S Volume: SET 57')
@@ -421,7 +427,7 @@ describe('VolumePresetAccessory', () => {
     // HAP abandons a write after ~9s, so a 60s wake retry cannot be reported
     // through it. The write must resolve, not reject.
     await expect(setHandler(true)).resolves.toBeUndefined()
-    expect(client.setVolumeWhenReady).toHaveBeenCalledWith(57, 1)
+    expect(client.setVolumeWhenReady).toHaveBeenCalledWith(57, 1, { intent: expect.objectContaining({ kind: 'volume', zone: 1 }) })
     expect(platform.log.info).not.toHaveBeenCalledWith(NOT_READY_LOG)
     expect(platform.log.info).not.toHaveBeenCalledWith('XR-8S Volume: SET 57')
 
@@ -639,5 +645,126 @@ describe('VolumePresetAccessory', () => {
     expect(client.getVolume).not.toHaveBeenCalled()
     resolveSet?.()
     await pendingSet
+  })
+
+  it('ends on the preset tapped last when two are retried through a cold boot', async () => {
+    jest.useFakeTimers({ now: 0 })
+    // Volume sets are refused with 0x85 until the receiver is ready at 11s.
+    const state = { volume: 10, applied: [] as number[] }
+    const createConnection = (() => {
+      const socket = Object.assign(new EventEmitter(), {
+        write: (data: Buffer, callback?: (error?: Error | null) => void) => {
+          callback?.(null)
+          const ready = Date.now() >= 11_000
+          const level = data[4]
+          if (ready && level !== 0xf0) {
+            state.volume = level
+            state.applied.push(level)
+          }
+          const reply = ready
+            ? Buffer.from([0x21, data[1], 0x0d, 0x00, 0x01, state.volume, 0x0d])
+            : Buffer.from([0x21, data[1], 0x0d, ANSWER_INVALID_STATE, 0x00, 0x0d])
+          queueMicrotask(() => socket.emit('data', reply))
+          return true
+        },
+        destroy: () => undefined,
+      })
+      queueMicrotask(() => socket.emit('connect'))
+      return socket as unknown as net.Socket
+    }) as unknown as typeof net.createConnection
+    const client = new RealConcertClient({ host: '192.0.2.10', createConnection })
+    const movie = createPlatform(40)
+    const music = createPlatform(60)
+    new VolumePresetAccessory(movie.platform, movie.accessory, client)
+    new VolumePresetAccessory(music.platform, music.accessory, client)
+    const setMovie = movie.onChar.onSet.mock.calls[0][0] as (value: boolean) => Promise<void>
+    const setMusic = music.onChar.onSet.mock.calls[0][0] as (value: boolean) => Promise<void>
+
+    const first = setMovie(true)
+    for (let elapsed = 0; elapsed < 1_000; elapsed += 250) {
+      await jest.advanceTimersByTimeAsync(250)
+    }
+    const second = setMusic(true)
+    for (let elapsed = 0; elapsed < 20_000; elapsed += 250) {
+      await jest.advanceTimersByTimeAsync(250)
+    }
+    await Promise.allSettled([first, second])
+
+    expect(state.volume).toBe(60)
+    expect(state.applied).toEqual([60])
+    // The replaced preset quietly puts its tile back instead of reporting a failure.
+    expect(movie.platform.log.error).not.toHaveBeenCalled()
+    expect(movie.switchService.updateCharacteristic).toHaveBeenLastCalledWith('On', false)
+    client.close()
+  })
+
+  it('resolves quietly and snaps back when another preset replaced the write', async () => {
+    const { platform, accessory, onChar, switchService } = createPlatform()
+    const client = mockClient({
+      setVolume: jest.fn().mockRejectedValue(new SupersededError('Volume 57 was replaced by a newer write')),
+    })
+    new VolumePresetAccessory(platform, accessory, client)
+    const setHandler = onChar.onSet.mock.calls[0][0] as (value: boolean) => Promise<void>
+
+    await expect(setHandler(true)).resolves.toBeUndefined()
+    await flushDeferredUpdates()
+    expect(platform.log.error).not.toHaveBeenCalled()
+    expect(switchService.updateCharacteristic).toHaveBeenLastCalledWith('On', false)
+  })
+
+  it('does not log an error when shutdown stops a background retry', async () => {
+    const { platform, accessory, onChar } = createPlatform()
+    const client = mockClient({
+      setVolume: jest.fn().mockRejectedValue(new ConnectionError('Timed out waiting for a response')),
+      setVolumeWhenReady: jest.fn().mockRejectedValue(
+        new ClientClosedError('Client closed while waiting for the receiver'),
+      ),
+    })
+    new VolumePresetAccessory(platform, accessory, client)
+    const setHandler = onChar.onSet.mock.calls[0][0] as (value: boolean) => Promise<void>
+
+    await setHandler(true)
+    await flushDeferredUpdates()
+    expect(platform.log.error).not.toHaveBeenCalled()
+  })
+
+  it('claims the newest write even when the preset is already on and fresh', async () => {
+    const { platform, accessory, onChar } = createPlatform()
+    const client = mockClient({ getVolume: jest.fn().mockResolvedValue(57) })
+    const handler = new VolumePresetAccessory(platform, accessory, client)
+    const setHandler = onChar.onSet.mock.calls[0][0] as (value: boolean) => Promise<void>
+    await handler.refresh()
+
+    await setHandler(true)
+    // Nothing is sent, but another volume preset still retrying must stop.
+    expect(client.setVolume).not.toHaveBeenCalled()
+    expect(client.beginWrite).toHaveBeenCalledWith('volume', 1)
+  })
+
+  it('does not join an in-flight write that another preset has replaced', async () => {
+    const { platform, accessory, onChar } = createPlatform()
+    let current = true
+    let release: (() => void) | undefined
+    const client = mockClient({
+      beginWrite: jest.fn((kind: string, zone: number) => ({ kind, zone, isCurrent: () => current })),
+      setVolume: jest.fn()
+        .mockImplementationOnce(() => new Promise<void>((resolve) => {
+          release = resolve
+        }))
+        .mockResolvedValue(undefined),
+    })
+    new VolumePresetAccessory(platform, accessory, client)
+    const setHandler = onChar.onSet.mock.calls[0][0] as (value: boolean) => Promise<void>
+
+    const first = setHandler(true)
+    expect(client.setVolume).toHaveBeenCalledTimes(1)
+    // Another preset of this kind claims a newer write, then this one is tapped again.
+    current = false
+    const second = setHandler(true)
+    expect(client.setVolume).toHaveBeenCalledTimes(2)
+
+    current = true
+    release?.()
+    await Promise.all([first, second])
   })
 })

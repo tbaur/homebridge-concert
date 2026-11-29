@@ -22,6 +22,7 @@ Control your **AudioControl Concert XR** receiver (e.g. XR-8S) in Apple HomeKit 
 - **LAN control** on TCP port 50000
 - **Polling** (default every 90s) that backs off when the receiver is unreachable
 - **Wake retries** on volume and source, so a Shortcut does not need a fixed wait
+- **Last tap wins.** A newer write stops an older one of the same kind on that zone that is still retrying, so a scene fired during a cold boot cannot be undone by an earlier one
 - **No Response** until the receiver has been read, and again after repeated poll failures
 - **Bad config keeps your switches.** A bad host or accessory list leaves them registered so rooms, scenes, and automations survive
 - **PagerDuty** *(optional, off by default):* page when the receiver has been unreachable for 3 polls in a row. Needs Node 22.13 or later. On an older Node 22 the plugin still runs and skips the page. See [PagerDuty](docs/README-DETAILED.md#pagerduty)
@@ -84,11 +85,11 @@ Switches appear in the Home app after restart. A listen Shortcut and the log lin
 
 | Type | Description |
 |------|-------------|
-| **AudioControl Concert XR** | XR-series with IP automation on TCP 50000 (tested: XR-8S) |
+| **AudioControl Concert XR** | XR-series with IP automation on TCP 50000 (tested: XR-8S). The XR-4 has no Zone 2 |
 
 ## Configuration Options
 
-Only one `Concert` platform block is supported, so one receiver per Homebridge instance. A second receiver needs its own Homebridge.
+Only one `Concert` platform block is supported, so one receiver per Homebridge instance. A second block logs an error and does not start. A second receiver needs its own Homebridge.
 
 | Option | Required | Description |
 |--------|:--------:|-------------|

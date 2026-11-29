@@ -54,7 +54,7 @@ Install and a short options table live in the [README](../README.md). This page 
 }
 ```
 
-Only one `Concert` platform block is supported, so one receiver per Homebridge instance. A second receiver needs its own Homebridge.
+Only one `Concert` platform block is supported, so one receiver per Homebridge instance. A second block logs `Only one Concert platform is supported per Homebridge` and does not start. A second receiver needs its own Homebridge.
 
 | Option | Required | Description |
 |--------|:--------:|-------------|
@@ -72,7 +72,7 @@ Only one `Concert` platform block is supported, so one receiver per Homebridge i
 |-------|:--------:|-------------|
 | `type` | ✓ | `power`, `volumePreset`, or `sourcePreset` |
 | `name` | ✓ | HomeKit display name, 64 characters or fewer. A longer name is rejected and the plugin will not start. Renaming a switch keeps its room and automations |
-| `zone` | | `1` (main, default) or `2` |
+| `zone` | | `1` (main, default) or `2`. The XR-4 has no Zone 2 |
 | `volume` | for `volumePreset` | The receiver's volume step, `0`–`99`, the same number it shows. Changing it creates a new accessory |
 | `source` | for `sourcePreset` | An input type from the list below. Case-insensitive. The Homebridge UI offers the uppercase form. `DISPLAY` is Zone 1 only |
 
@@ -88,9 +88,11 @@ Duplicate identity (same type, zone, and volume or source) is rejected at startu
 | Volume preset | Volume equals the configured step | Jump to that step | Nothing. The level on the receiver does not change. Off means "not at this step" |
 | Source preset | The zone is on the configured input | Select that input | Nothing. The input does not change. Off means "not on this input" |
 
-When you turn a volume or source switch On, HomeKit shows On immediately. The plugin keeps trying for up to 60 seconds while the receiver wakes. The switch stays On only after a later read shows that volume or input. An acknowledgement on its own is not enough.
+When you turn a volume or source switch On, HomeKit shows On immediately, and reads keep reporting On while the plugin tries for up to 60 seconds as the receiver wakes. A volume set counts as done when the receiver reports that level. A source set counts as done when the receiver acknowledges that input's command. Either way, the plugin then re-reads every switch, so a switch whose setting did not take turns Off again.
 
 Turning one preset On re-reads the others, so two volume levels or two inputs are never both On.
+
+The last switch you turn On wins. If a volume or source switch is still retrying while the receiver wakes and you turn On another one of the same kind on the same zone, the earlier one stops. The same applies to the power switch: turning it Off while an earlier On is still being confirmed stops that On. Putting a zone into standby also stops any volume or input still retrying on that zone.
 
 Accessory Information shows manufacturer AudioControl, the configured model, this plugin's version as the firmware revision, and a serial number generated once and stored in the Homebridge accessory cache. Clearing that cache issues new serial numbers.
 
@@ -98,7 +100,7 @@ Accessory Information shows manufacturer AudioControl, the configured model, thi
 
 Each switch targets Zone 1 or Zone 2. Zone 1 is the default.
 
-`DISPLAY` is Zone 1 only.
+`DISPLAY` is Zone 1 only. The XR-4 has no Zone 2, so use Zone 1 switches only on that model.
 
 Zone 2 can report "follow Zone 1". The plugin reads Zone 1 and uses that input, so a Zone 2 source switch still tracks the input you hear.
 
@@ -116,15 +118,15 @@ A fatal config error leaves cached switches registered. They report No Response 
 
 ## Polling, wake, and No Response
 
-`refreshRate` is how often the plugin reads the receiver. Power is read first. Volume and source presets on the same zone share one request. A poll that is still running when the next tick fires is not started twice.
+`refreshRate` is how often the plugin reads the receiver. Power is read first. Presets of the same kind on the same zone share one request: all volume presets on Zone 1 share one volume read, and all source presets on Zone 1 share one source read. A poll that is still running when the next tick fires is not started twice.
 
-Volume and source polls are skipped while the zone was last seen in standby. That memory expires after 5 minutes, so a receiver that was unplugged in standby still reaches No Response instead of reporting Off forever.
+Volume and source polls are skipped, and the presets report Off, while the zone was last seen in standby. A zone with presets but no power switch still gets its power read on every poll, so its presets know when it is in standby. That memory expires after 5 minutes, so a receiver that was unplugged in standby still reaches No Response instead of reporting Off forever.
 
 The receiver sometimes drops a request without replying. A request with no reply after 1 second is sent again on the same connection. If nothing answers for 5 seconds, the plugin opens a new connection and tries the query once more. Both are part of the same poll.
 
 Until the first successful read, a switch reports No Response rather than a guessed value. One failed poll keeps the last known state. Three failed polls in a row report No Response again. The first failure in a streak is a warning. Later ones stay at debug for an hour, then warn again, so a receiver that is down for days does not fill the log and does not disappear from it.
 
-After repeated connection failures, polling pauses instead of dialing an absent receiver every tick. The pause starts at 30 seconds and doubles, up to 10 minutes. A HomeKit set still tries. The pause ends when a query or a set gets a reply.
+After repeated connection failures, polling pauses instead of dialing an absent receiver every tick. The pause starts at 30 seconds and doubles, up to 10 minutes. A HomeKit set still tries. The pause ends when a query or a set gets any reply, including a rejected command.
 
 A volume or source On retries every 2 seconds for up to 60 seconds while the receiver returns "invalid command in current state", which is normal for the first 15–20 seconds of a cold boot. If it is still refusing after 30 seconds, the log says the receiver is not ready and that retries continue. A Shortcut can turn the switches On without a fixed Wait.
 
@@ -147,7 +149,7 @@ Startup:
 
 ```text
 [Concert] Initializing Concert platform
-[Concert] homebridge-concert v2.1.0 → 192.168.1.50:50000 (AudioControl Concert XR-8S)
+[Concert] homebridge-concert vX.Y.Z → 192.168.1.50:50000 (AudioControl Concert XR-8S)
 [Concert] Registering accessory "XR-8S Power" (z1:power) at 192.168.1.50:50000
 [Concert] Restored accessory "XR-8S Volume" (z1:vol:57) at 192.168.1.50:50000
 [Concert] Polling accessory state every 90s
@@ -177,20 +179,22 @@ Still waking, 30 seconds after a volume or source On:
 [Concert] XR-8S Volume: receiver is not ready (check power); retrying in the background for up to 60s
 ```
 
-The receiver is not answering. The first failure is a warning. On the third, the switch reports No Response. Once polling has backed off, later polls say they are paused:
+The receiver is not answering. The first failure is a warning. On the third, the switch reports No Response. Later failures in the same streak are logged at debug, including the ones that say polling is paused, and warn again after an hour:
 
 ```text
-[Concert] XR-8S Power: poll failed: Timed out connecting to 192.168.1.50:50000
+[Concert] XR-8S Power: poll failed: Timed out connecting to 192.168.1.50:50000 zone 1
 [Concert] XR-8S Power: state unknown after 3 failed polls; reporting No Response
 [Concert] XR-8S Power: poll failed: 192.168.1.50:50000 unreachable for 3 consecutive queries; pausing polls for 30s
 [Concert] XR-8S Power: poll recovered
 ```
 
+The third line is a debug line. It shows up as a warning only on a switch whose first failure in the streak was a paused poll.
+
 A command the receiver rejected, which is not the same as unreachable:
 
 ```text
-[Concert] XR-8S Volume: poll failed: volume query rejected: invalid command in current state
-[Concert] XR-8S Volume: SET 57 did not complete: volume set rejected: invalid command in current state
+[Concert] XR-8S Volume: poll failed: volume query rejected: 0x85 (invalid command in current state)
+[Concert] XR-8S Volume: SET 57 did not complete: volume set rejected: 0x85 (invalid command in current state)
 ```
 
 Config that will not start:

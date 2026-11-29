@@ -18,6 +18,25 @@ export declare class ConnectionError extends Error {
         paused?: boolean;
     });
 }
+/**
+ * The client was closed, normally because Homebridge is shutting down.
+ *
+ * A subclass of {@link ConnectionError} so every existing transport check still
+ * applies, but callers can tell a deliberate shutdown from a failure and keep
+ * it out of the error log.
+ */
+export declare class ClientClosedError extends ConnectionError {
+    constructor(message: string);
+}
+/**
+ * A newer HomeKit write of the same kind on the same zone replaced this one.
+ *
+ * The older write is stopped before it is sent again, so it cannot land after
+ * the newer one and undo it.
+ */
+export declare class SupersededError extends Error {
+    constructor(message: string);
+}
 /** The receiver replied with a non-success answer code or an unreadable frame. */
 export declare class ProtocolError extends Error {
     /** Present when the error came from a parsed non-OK answer code. */

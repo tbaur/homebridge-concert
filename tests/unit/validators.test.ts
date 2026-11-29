@@ -15,6 +15,7 @@ import {
   resolveRefreshRateSec,
   validateConfig,
 } from '../../src/utils/validators'
+import { DEFAULT_MODEL, DEFAULT_REFRESH_RATE_SEC } from '../../src/settings'
 import type { ConcertPlatformConfig } from '../../src/types'
 
 function baseConfig(overrides: Partial<ConcertPlatformConfig> = {}): ConcertPlatformConfig {
@@ -268,5 +269,97 @@ describe('forLog', () => {
   it('stringifies non-string values', () => {
     expect(forLog(50_000)).toBe('50000')
     expect(forLog(undefined)).toBe('undefined')
+  })
+})
+
+describe('validateConfig input checks', () => {
+  it('rejects an empty or non-string name', () => {
+    expect(validateConfig(baseConfig({ name: '   ' })).errors)
+      .toContain('name must be a non-empty string when provided.')
+    expect(validateConfig(baseConfig({ name: 42 as unknown as string })).errors)
+      .toContain('name must be a non-empty string when provided.')
+  })
+
+  it('rejects a model that is not a string or carries control characters', () => {
+    expect(validateConfig(baseConfig({ model: 7 as unknown as string })).errors)
+      .toContain('model must be a string when provided.')
+    expect(validateConfig(baseConfig({ model: 'XR\nforged' })).errors)
+      .toContain('model must not contain control characters.')
+  })
+
+  it('warns, but starts, when the model is longer than HomeKit keeps', () => {
+    const result = validateConfig(baseConfig({ model: 'M'.repeat(65) }))
+    expect(result.errors).toEqual([])
+    expect(result.warnings).toContain('model is longer than 64 characters; HomeKit will truncate it.')
+  })
+
+  it('rejects an accessory name longer than HomeKit keeps', () => {
+    const result = validateConfig(baseConfig({
+      accessories: [{ type: 'power', name: 'N'.repeat(65) }],
+    }))
+    expect(result.errors).toEqual([
+      'accessories[0].name must be 64 characters or fewer '
+      + '(HomeKit truncates longer names and warns on every restart).',
+    ])
+  })
+
+  it('rejects an accessory entry that is not an object', () => {
+    const result = validateConfig({ ...baseConfig(), accessories: ['power'] })
+    expect(result.errors).toEqual(['accessories[0] must be an object.'])
+  })
+})
+
+describe('validateConfig result', () => {
+  it('returns the config with every default applied', () => {
+    const result = validateConfig({
+      platform: 'Concert',
+      host: '  192.0.2.10  ',
+      model: '   ',
+      options: { refreshRate: 2 },
+      accessories: [
+        { type: 'power', name: ' Power ' },
+        { type: 'volumePreset', name: 'Volume 40', volume: 40, zone: 2 },
+      ],
+    })
+    expect(result.config).toEqual({
+      name: 'Concert',
+      host: '192.0.2.10',
+      port: 50_000,
+      model: DEFAULT_MODEL,
+      refreshRateSec: DEFAULT_REFRESH_RATE_SEC,
+      pagerdutySignals: false,
+      accessories: [
+        { kind: 'power', name: 'Power', zone: 1 },
+        { kind: 'volumePreset', name: 'Volume 40', zone: 2, volume: 40 },
+      ],
+    })
+  })
+
+  it('keeps explicit values', () => {
+    const result = validateConfig(baseConfig({
+      name: 'Theater',
+      port: 50_001,
+      model: 'Concert XR-6',
+      options: { refreshRate: 30, pagerdutySignals: true },
+    }))
+    expect(result.config).toEqual(expect.objectContaining({
+      name: 'Theater',
+      port: 50_001,
+      model: 'Concert XR-6',
+      refreshRateSec: 30,
+      pagerdutySignals: true,
+    }))
+  })
+
+  it('returns no config when there is an error', () => {
+    const result = validateConfig(baseConfig({ host: '' }))
+    expect(result.errors).not.toEqual([])
+    expect(result.config).toBeUndefined()
+  })
+
+  it('ignores options that are not an object', () => {
+    const result = validateConfig({ ...baseConfig(), options: 'fast' })
+    expect(result.errors).toEqual([])
+    expect(result.config?.refreshRateSec).toBe(DEFAULT_REFRESH_RATE_SEC)
   })
 })

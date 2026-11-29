@@ -7,6 +7,6 @@
 export { parseAccessoryContext } from './context';
 export { describeError, describeErrorStack } from './errors';
 export { ensureAccessorySerialNumber, newAccessorySerialNumber, } from './serial';
-export { ConfigValidationError, accessoryIdentityKey, forLog, isValidHost, resolveAccessories, resolvePort, resolveRefreshRateSec, validateConfig, } from './validators';
-export type { ConfigValidationResult } from './validators';
+export { ConfigValidationError, accessoryIdentityKey, forLog, isRecord, isValidHost, resolveAccessories, resolvePort, resolveRefreshRateSec, validateConfig, } from './validators';
+export type { ConfigValidationResult, ValidatedConfig } from './validators';
 //# sourceMappingURL=index.d.ts.map

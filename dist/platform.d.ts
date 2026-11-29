@@ -17,9 +17,15 @@ export default class ConcertPlatform implements DynamicPlatformPlugin {
     readonly Service: typeof ServiceClass;
     readonly Characteristic: typeof CharacteristicClass;
     readonly accessories: PlatformAccessory[];
-    private readonly config;
+    /** Absent when validation failed; the platform then stays inert. */
+    private readonly config?;
     /** Polled first so presets see a fresh power state before deciding to skip. */
     private readonly powerHandlers;
+    /**
+     * Zones that have presets but no working power switch. Their power is read
+     * once per walk so the presets can tell standby from a failed query.
+     */
+    private powerCheckZones;
     /** Volume/source presets, polled together so same-zone queries coalesce. */
     private readonly presetHandlers;
     private client?;
@@ -33,13 +39,15 @@ export default class ConcertPlatform implements DynamicPlatformPlugin {
     private stopped;
     /** True when startup validation failed; the platform stays inert. */
     private disabled;
+    /** True when another Concert platform already runs on this Homebridge. */
+    private readonly duplicate;
     /** Absent unless options.pagerdutySignals is on. Nothing touches the store while it is absent. */
     private signals?;
     /**
      * @param config - Whatever Homebridge read from `config.json`. Typed as the
-     *   generic `PlatformConfig` rather than {@link ConcertPlatformConfig} because
-     *   nothing has validated it yet, and because a narrower parameter type does
-     *   not satisfy Homebridge's `PlatformPluginConstructor`.
+     *   generic `PlatformConfig` because a narrower parameter type does not
+     *   satisfy Homebridge's `PlatformPluginConstructor`. It is handed to
+     *   `validateConfig` as unknown data and never used directly.
      */
     constructor(log: Logging, config: PlatformConfig, api: API);
     /**
@@ -145,6 +153,16 @@ export default class ConcertPlatform implements DynamicPlatformPlugin {
      */
     private refreshAll;
     private runRefreshAll;
+    /**
+     * Read power for a zone that has presets but no power switch.
+     *
+     * A preset reports Off in standby only when the client knows the zone is in
+     * standby. With no power switch nothing else reads it, so the preset queries
+     * would get `0x85` in standby, warn on every poll, and end at No Response.
+     * The result lands in the client's last-known power state; a failure here is
+     * left for the presets' own polls to report.
+     */
+    private checkPower;
     /**
      * Refresh one handler; a handler that throws must not abort the whole walk.
      *

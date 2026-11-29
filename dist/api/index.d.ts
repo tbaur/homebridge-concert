@@ -9,7 +9,7 @@
  * by the few places that build or parse frames.
  */
 export { ConcertClient, isReceiverNotReadyError } from './client';
-export type { ConcertClientOptions, SetOptions, } from './client';
+export type { ConcertClientOptions, SetOptions, WhenReadyOptions, WriteIntent, WriteKind, } from './client';
 export { resolveSourceDefinition } from './protocol';
 export type { ProtocolResponse, SourceDefinition, SourceId } from './protocol';
 //# sourceMappingURL=index.d.ts.map
