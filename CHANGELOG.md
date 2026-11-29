@@ -2,6 +2,13 @@
 
 All notable changes to this project are documented in this file. This file is maintained automatically by [release-please](https://github.com/googleapis/release-please) based on [Conventional Commits](https://www.conventionalcommits.org).
 
+## [2.1.4](https://github.com/tbaur/homebridge-concert/compare/v2.1.3...v2.1.4) (2026-11-29)
+
+
+### Bug Fixes
+
+* let the last HomeKit write win while the receiver wakes ([#88](https://github.com/tbaur/homebridge-concert/issues/88)) ([17e2386](https://github.com/tbaur/homebridge-concert/commit/17e23869d452ff82a80b2554cdf53297783faa89))
+
 ## [2.1.3](https://github.com/tbaur/homebridge-concert/compare/v2.1.2...v2.1.3) (2026-11-06)
 
 
