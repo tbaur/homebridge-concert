@@ -2,6 +2,13 @@
 
 All notable changes to this project are documented in this file. This file is maintained automatically by [release-please](https://github.com/googleapis/release-please) based on [Conventional Commits](https://www.conventionalcommits.org).
 
+## [2.1.5](https://github.com/tbaur/homebridge-concert/compare/v2.1.4...v2.1.5) (2026-12-06)
+
+
+### Bug Fixes
+
+* retry PagerDuty signal writes that fail ([#91](https://github.com/tbaur/homebridge-concert/issues/91)) ([a319690](https://github.com/tbaur/homebridge-concert/commit/a31969069b5e43da69fb2d581bf47459f5cfbbd6))
+
 ## [2.1.4](https://github.com/tbaur/homebridge-concert/compare/v2.1.3...v2.1.4) (2026-11-29)
 
 
