@@ -113,7 +113,7 @@ describe('ConcertClient', () => {
     })
 
     const client = new ConcertClient({
-      host: '192.168.1.50',
+      host: '198.51.100.50',
       createConnection: createConnection as unknown as typeof net.createConnection,
     })
 
@@ -141,7 +141,7 @@ describe('ConcertClient', () => {
     })
 
     const client = new ConcertClient({
-      host: '192.168.1.50',
+      host: '198.51.100.50',
       createConnection: createConnection as unknown as typeof net.createConnection,
     })
 
@@ -168,7 +168,7 @@ describe('ConcertClient', () => {
     ])
 
     const client = new ConcertClient({
-      host: '192.168.1.50',
+      host: '198.51.100.50',
       createConnection: createConnection as unknown as typeof net.createConnection,
     })
 
@@ -187,7 +187,7 @@ describe('ConcertClient', () => {
     })
 
     const client = new ConcertClient({
-      host: '192.168.1.50',
+      host: '198.51.100.50',
       createConnection: createConnection as unknown as typeof net.createConnection,
     })
 
@@ -211,7 +211,7 @@ describe('ConcertClient', () => {
     })
 
     const client = new ConcertClient({
-      host: '192.168.1.50',
+      host: '198.51.100.50',
       createConnection: createConnection as unknown as typeof net.createConnection,
     })
 
@@ -226,7 +226,7 @@ describe('ConcertClient', () => {
     })
 
     const client = new ConcertClient({
-      host: '192.168.1.50',
+      host: '198.51.100.50',
       createConnection: createConnection as unknown as typeof net.createConnection,
     })
 
@@ -249,7 +249,7 @@ describe('ConcertClient', () => {
     })
 
     const client = new ConcertClient({
-      host: '192.168.1.50',
+      host: '198.51.100.50',
       createConnection: createConnection as unknown as typeof net.createConnection,
     })
 
@@ -264,7 +264,7 @@ describe('ConcertClient', () => {
     })
 
     const client = new ConcertClient({
-      host: '192.168.1.50',
+      host: '198.51.100.50',
       createConnection: createConnection as unknown as typeof net.createConnection,
     })
 
@@ -284,7 +284,7 @@ describe('ConcertClient', () => {
     })
 
     const client = new ConcertClient({
-      host: '192.168.1.50',
+      host: '198.51.100.50',
       createConnection: createConnection as unknown as typeof net.createConnection,
     })
 
@@ -321,7 +321,7 @@ describe('ConcertClient', () => {
     })
 
     const client = new ConcertClient({
-      host: '192.168.1.50',
+      host: '198.51.100.50',
       createConnection: createConnection as unknown as typeof net.createConnection,
     })
 
@@ -357,7 +357,7 @@ describe('ConcertClient', () => {
     })
 
     const client = new ConcertClient({
-      host: '192.168.1.50',
+      host: '198.51.100.50',
       createConnection: createConnection as unknown as typeof net.createConnection,
     })
 
@@ -382,7 +382,7 @@ describe('ConcertClient', () => {
     })
 
     const client = new ConcertClient({
-      host: '192.168.1.50',
+      host: '198.51.100.50',
       createConnection: createConnection as unknown as typeof net.createConnection,
     })
 
@@ -407,7 +407,7 @@ describe('ConcertClient', () => {
     })
 
     const client = new ConcertClient({
-      host: '192.168.1.50',
+      host: '198.51.100.50',
       requestTimeoutMs: 5_000,
       createConnection: createConnection as unknown as typeof net.createConnection,
     })
@@ -473,7 +473,7 @@ describe('ConcertClient', () => {
     })
 
     const client = new ConcertClient({
-      host: '192.168.1.50',
+      host: '198.51.100.50',
       requestTimeoutMs: 100,
       createConnection: createConnection as unknown as typeof net.createConnection,
     })
@@ -500,7 +500,7 @@ describe('ConcertClient', () => {
     })
 
     const client = new ConcertClient({
-      host: '192.168.1.50',
+      host: '198.51.100.50',
       createConnection: createConnection as unknown as typeof net.createConnection,
     })
 
@@ -516,7 +516,7 @@ describe('ConcertClient', () => {
     })
 
     const client = new ConcertClient({
-      host: '192.168.1.50',
+      host: '198.51.100.50',
       createConnection: createConnection as unknown as typeof net.createConnection,
     })
 
@@ -534,7 +534,7 @@ describe('ConcertClient', () => {
 
   it('rejects an out-of-range zone rather than silently using zone 1', async () => {
     const client = new ConcertClient({
-      host: '192.168.1.50',
+      host: '198.51.100.50',
       createConnection: jest.fn() as unknown as typeof net.createConnection,
     })
 
@@ -543,10 +543,10 @@ describe('ConcertClient', () => {
 
   it('does not spend the wake window re-dialing a host that is not there', async () => {
     const client = new ConcertClient({
-      host: '192.168.1.50',
+      host: '198.51.100.50',
       createConnection: jest.fn() as unknown as typeof net.createConnection,
     })
-    const refused = new ConnectionError('Connection to 192.168.1.50:50000 failed', {
+    const refused = new ConnectionError('Connection to 198.51.100.50:50000 failed', {
       cause: Object.assign(new Error('connect ECONNREFUSED'), { code: 'ECONNREFUSED' }),
     })
     const setVolume = jest.spyOn(client, 'setVolume').mockRejectedValue(refused)
@@ -570,7 +570,7 @@ describe('ConcertClient', () => {
     })
 
     const client = new ConcertClient({
-      host: '192.168.1.50',
+      host: '198.51.100.50',
       requestTimeoutMs: 100,
       createConnection: createConnection as unknown as typeof net.createConnection,
     })
@@ -596,7 +596,7 @@ describe('ConcertClient', () => {
     })
 
     const client = new ConcertClient({
-      host: '192.168.1.50',
+      host: '198.51.100.50',
       createConnection: createConnection as unknown as typeof net.createConnection,
     })
 
@@ -618,7 +618,7 @@ describe('ConcertClient', () => {
     })
 
     const client = new ConcertClient({
-      host: '192.168.1.50',
+      host: '198.51.100.50',
       createConnection: createConnection as unknown as typeof net.createConnection,
     })
 
@@ -639,7 +639,7 @@ describe('ConcertClient', () => {
     })
 
     const client = new ConcertClient({
-      host: '192.168.1.50',
+      host: '198.51.100.50',
       createConnection: createConnection as unknown as typeof net.createConnection,
     })
 
@@ -663,7 +663,7 @@ describe('ConcertClient', () => {
     })
 
     const client = new ConcertClient({
-      host: '192.168.1.50',
+      host: '198.51.100.50',
       createConnection: createConnection as unknown as typeof net.createConnection,
     })
 
@@ -685,7 +685,7 @@ describe('ConcertClient', () => {
     })
 
     const client = new ConcertClient({
-      host: '192.168.1.50',
+      host: '198.51.100.50',
       createConnection: createConnection as unknown as typeof net.createConnection,
     })
 
@@ -695,7 +695,7 @@ describe('ConcertClient', () => {
 
   it('rejects an unknown source name', async () => {
     const client = new ConcertClient({
-      host: '192.168.1.50',
+      host: '198.51.100.50',
       createConnection: jest.fn() as unknown as typeof net.createConnection,
     })
 
@@ -707,7 +707,7 @@ describe('ConcertClient', () => {
     const createConnection = jest.fn(() => new FakeSocket() as unknown as net.Socket)
 
     const client = new ConcertClient({
-      host: '192.168.1.50',
+      host: '198.51.100.50',
       connectTimeoutMs: 100,
       createConnection: createConnection as unknown as typeof net.createConnection,
     })
@@ -731,7 +731,7 @@ describe('ConcertClient', () => {
     })
 
     const client = new ConcertClient({
-      host: '192.168.1.50',
+      host: '198.51.100.50',
       requestTimeoutMs: 100,
       createConnection: createConnection as unknown as typeof net.createConnection,
     })
@@ -739,7 +739,7 @@ describe('ConcertClient', () => {
     const pending = expect(client.getPowerState()).rejects.toThrow(
       // The message must name the receiver and zone: it is the failure an
       // operator sees most, and a bare "timed out" is not actionable.
-      'Timed out waiting for a response from 192.168.1.50:50000 zone 1',
+      'Timed out waiting for a response from 198.51.100.50:50000 zone 1',
     )
     await Promise.resolve()
     await jest.advanceTimersByTimeAsync(100) // first attempt timeout
@@ -767,7 +767,7 @@ describe('ConcertClient', () => {
     })
 
     const client = new ConcertClient({
-      host: '192.168.1.50',
+      host: '198.51.100.50',
       requestTimeoutMs: 100,
       createConnection: createConnection as unknown as typeof net.createConnection,
     })
@@ -811,7 +811,7 @@ describe('ConcertClient', () => {
       jest.useFakeTimers()
       const { createConnection, sockets } = connectionThatAnswers((writeIndex) => writeIndex === 1)
       const client = new ConcertClient({
-        host: '192.168.1.50',
+        host: '198.51.100.50',
         requestTimeoutMs: 5_000,
         requestResendMs: 1_000,
         createConnection: createConnection as unknown as typeof net.createConnection,
@@ -830,7 +830,7 @@ describe('ConcertClient', () => {
       jest.useFakeTimers()
       const { createConnection, sockets } = connectionThatAnswers(() => true)
       const client = new ConcertClient({
-        host: '192.168.1.50',
+        host: '198.51.100.50',
         requestResendMs: 1_000,
         createConnection: createConnection as unknown as typeof net.createConnection,
       })
@@ -847,14 +847,14 @@ describe('ConcertClient', () => {
       jest.useFakeTimers()
       const { createConnection, sockets } = connectionThatAnswers(() => false)
       const client = new ConcertClient({
-        host: '192.168.1.50',
+        host: '198.51.100.50',
         requestTimeoutMs: 5_000,
         requestResendMs: 1_000,
         createConnection: createConnection as unknown as typeof net.createConnection,
       })
 
       const pending = expect(client.getPowerState()).rejects.toThrow(
-        'Timed out waiting for a response from 192.168.1.50:50000 zone 1 (sent 5x)',
+        'Timed out waiting for a response from 198.51.100.50:50000 zone 1 (sent 5x)',
       )
       await advanceInSteps(4_900)
       expect(createConnection).toHaveBeenCalledTimes(1)
@@ -887,7 +887,7 @@ describe('ConcertClient', () => {
         return socket as unknown as net.Socket
       })
       const client = new ConcertClient({
-        host: '192.168.1.50',
+        host: '198.51.100.50',
         requestResendMs: 1_000,
         createConnection: createConnection as unknown as typeof net.createConnection,
       })
@@ -909,7 +909,7 @@ describe('ConcertClient', () => {
     })
 
     const client = new ConcertClient({
-      host: '192.168.1.50',
+      host: '198.51.100.50',
       createConnection: createConnection as unknown as typeof net.createConnection,
     })
 
@@ -932,7 +932,7 @@ describe('ConcertClient', () => {
     ])
 
     const client = new ConcertClient({
-      host: '192.168.1.50',
+      host: '198.51.100.50',
       createConnection: createConnection as unknown as typeof net.createConnection,
     })
 
@@ -951,7 +951,7 @@ describe('ConcertClient', () => {
     ])
 
     const client = new ConcertClient({
-      host: '192.168.1.50',
+      host: '198.51.100.50',
       createConnection: createConnection as unknown as typeof net.createConnection,
     })
 
@@ -979,7 +979,7 @@ describe('ConcertClient', () => {
     })
 
     const client = new ConcertClient({
-      host: '192.168.1.50',
+      host: '198.51.100.50',
       requestTimeoutMs: 100,
       createConnection: createConnection as unknown as typeof net.createConnection,
     })
@@ -1011,7 +1011,7 @@ describe('ConcertClient', () => {
     })
 
     const client = new ConcertClient({
-      host: '192.168.1.50',
+      host: '198.51.100.50',
       requestTimeoutMs: 100,
       createConnection: createConnection as unknown as typeof net.createConnection,
     })
@@ -1032,7 +1032,7 @@ describe('ConcertClient', () => {
     ])
 
     const client = new ConcertClient({
-      host: '192.168.1.50',
+      host: '198.51.100.50',
       createConnection: createConnection as unknown as typeof net.createConnection,
     })
 
@@ -1050,7 +1050,7 @@ describe('ConcertClient', () => {
     })
 
     const client = new ConcertClient({
-      host: '192.168.1.50',
+      host: '198.51.100.50',
       createConnection: createConnection as unknown as typeof net.createConnection,
     })
 
@@ -1080,7 +1080,7 @@ describe('ConcertClient', () => {
     })
 
     const client = new ConcertClient({
-      host: '192.168.1.50',
+      host: '198.51.100.50',
       requestTimeoutMs: 100,
       createConnection: createConnection as unknown as typeof net.createConnection,
     })
@@ -1097,7 +1097,7 @@ describe('ConcertClient', () => {
     jest.useFakeTimers()
     const logger = { info: jest.fn(), debug: jest.fn() }
     const client = new ConcertClient({
-      host: '192.168.1.50',
+      host: '198.51.100.50',
       logger,
       createConnection: jest.fn() as unknown as typeof net.createConnection,
     })
@@ -1117,7 +1117,7 @@ describe('ConcertClient', () => {
 
   it('setVolumeWhenReady does not retry permanent protocol errors', async () => {
     const client = new ConcertClient({
-      host: '192.168.1.50',
+      host: '198.51.100.50',
       createConnection: jest.fn() as unknown as typeof net.createConnection,
     })
     const setVolume = jest.spyOn(client, 'setVolume').mockRejectedValue(
@@ -1131,7 +1131,7 @@ describe('ConcertClient', () => {
   it('setVolumeWhenReady gives up after the ready timeout', async () => {
     jest.useFakeTimers()
     const client = new ConcertClient({
-      host: '192.168.1.50',
+      host: '198.51.100.50',
       createConnection: jest.fn() as unknown as typeof net.createConnection,
     })
     const setVolume = jest.spyOn(client, 'setVolume').mockRejectedValue(
@@ -1154,7 +1154,7 @@ describe('ConcertClient', () => {
     jest.useFakeTimers()
     const logger = { info: jest.fn(), debug: jest.fn() }
     const client = new ConcertClient({
-      host: '192.168.1.50',
+      host: '198.51.100.50',
       logger,
       createConnection: jest.fn() as unknown as typeof net.createConnection,
     })
@@ -1174,7 +1174,7 @@ describe('ConcertClient', () => {
 
   it('setSourceWhenReady does not retry permanent protocol errors', async () => {
     const client = new ConcertClient({
-      host: '192.168.1.50',
+      host: '198.51.100.50',
       createConnection: jest.fn() as unknown as typeof net.createConnection,
     })
     const setSource = jest.spyOn(client, 'setSource').mockRejectedValue(
@@ -1188,7 +1188,7 @@ describe('ConcertClient', () => {
   it('setSourceWhenReady gives up after the ready timeout', async () => {
     jest.useFakeTimers()
     const client = new ConcertClient({
-      host: '192.168.1.50',
+      host: '198.51.100.50',
       createConnection: jest.fn() as unknown as typeof net.createConnection,
     })
     const setSource = jest.spyOn(client, 'setSource').mockRejectedValue(
@@ -1223,7 +1223,7 @@ describe('ConcertClient', () => {
     })
 
     const client = new ConcertClient({
-      host: '192.168.1.50',
+      host: '198.51.100.50',
       requestTimeoutMs: 100,
       createConnection: createConnection as unknown as typeof net.createConnection,
     })
@@ -1244,7 +1244,7 @@ describe('ConcertClient', () => {
     })
 
     const client = new ConcertClient({
-      host: '192.168.1.50',
+      host: '198.51.100.50',
       createConnection: createConnection as unknown as typeof net.createConnection,
     })
 
@@ -1258,7 +1258,7 @@ describe('ConcertClient', () => {
 
   it('rejects unknown sources on setSource', async () => {
     const client = new ConcertClient({
-      host: '192.168.1.50',
+      host: '198.51.100.50',
       createConnection: jest.fn() as unknown as typeof net.createConnection,
     })
     await expect(client.setSource('tape')).rejects.toThrow(/Unknown source/)
@@ -1274,7 +1274,7 @@ describe('ConcertClient', () => {
     })
 
     const client = new ConcertClient({
-      host: '192.168.1.50',
+      host: '198.51.100.50',
       createConnection: createConnection as unknown as typeof net.createConnection,
     })
 
@@ -1300,7 +1300,7 @@ describe('ConcertClient', () => {
     ])
 
     const client = new ConcertClient({
-      host: '192.168.1.50',
+      host: '198.51.100.50',
       createConnection: createConnection as unknown as typeof net.createConnection,
     })
 
@@ -1319,7 +1319,7 @@ describe('ConcertClient', () => {
       return socket as unknown as net.Socket
     })
     const client = new ConcertClient({
-      host: '192.168.1.50',
+      host: '198.51.100.50',
       createConnection: createConnection as unknown as typeof net.createConnection,
       onExchange: (result) => {
         events.push(result)
@@ -1342,7 +1342,7 @@ describe('ConcertClient', () => {
       return socket as unknown as net.Socket
     })
     const client = new ConcertClient({
-      host: '192.168.1.50',
+      host: '198.51.100.50',
       createConnection: createConnection as unknown as typeof net.createConnection,
       onExchange: (result) => {
         events.push(result)
@@ -1365,7 +1365,7 @@ describe('ConcertClient', () => {
       return socket as unknown as net.Socket
     })
     const client = new ConcertClient({
-      host: '192.168.1.50',
+      host: '198.51.100.50',
       createConnection: createConnection as unknown as typeof net.createConnection,
       onExchange: (result) => {
         events.push(result)

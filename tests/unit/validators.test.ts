@@ -22,7 +22,7 @@ function baseConfig(overrides: Partial<ConcertPlatformConfig> = {}): ConcertPlat
   return {
     platform: 'Concert',
     name: 'Concert',
-    host: '192.168.1.50',
+    host: '198.51.100.50',
     accessories: [
       { type: 'power', name: 'XR-8S Power', zone: 1 },
     ],
@@ -84,7 +84,7 @@ describe('validateConfig', () => {
   })
 
   it('rejects hosts with path separators or embedded ports', () => {
-    for (const host of ['192.168.1.50/evil', '192.168.1.50:50000']) {
+    for (const host of ['198.51.100.50/evil', '198.51.100.50:50000']) {
       const { errors } = validateConfig(baseConfig({ host }))
       expect(errors.some((e) => e.includes('not a valid hostname or IP address'))).toBe(true)
     }
@@ -225,8 +225,8 @@ describe('resolvers', () => {
 
 describe('isValidHost', () => {
   it('accepts common host forms', () => {
-    expect(isValidHost('192.168.1.50')).toBe(true)
-    expect(isValidHost('avr.local')).toBe(true)
+    expect(isValidHost('198.51.100.50')).toBe(true)
+    expect(isValidHost('player-1.local')).toBe(true)
     expect(isValidHost('receiver')).toBe(true)
     expect(isValidHost('my-receiver.example.com')).toBe(true)
   })
@@ -239,7 +239,7 @@ describe('isValidHost', () => {
   it('rejects empty, unsafe, or host:port values', () => {
     expect(isValidHost('')).toBe(false)
     expect(isValidHost('host with spaces')).toBe(false)
-    expect(isValidHost('192.168.1.50:50000')).toBe(false)
+    expect(isValidHost('198.51.100.50:50000')).toBe(false)
   })
 
   it('rejects malformed hosts that would only fail later at DNS', () => {
@@ -337,13 +337,13 @@ describe('validateConfig result', () => {
 
   it('keeps explicit values', () => {
     const result = validateConfig(baseConfig({
-      name: 'Theater',
+      name: 'Zone One',
       port: 50_001,
       model: 'Concert XR-6',
       options: { refreshRate: 30, pagerdutySignals: true },
     }))
     expect(result.config).toEqual(expect.objectContaining({
-      name: 'Theater',
+      name: 'Zone One',
       port: 50_001,
       model: 'Concert XR-6',
       refreshRateSec: 30,

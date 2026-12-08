@@ -86,8 +86,8 @@ function createLog(): Logging {
 function validConfig(overrides: Partial<ConcertPlatformConfig> = {}): ConcertPlatformConfig {
   return {
     platform: 'Concert',
-    name: 'Theater',
-    host: '192.168.1.50',
+    name: 'Zone One',
+    host: '198.51.100.50',
     accessories: [
       { type: 'power', name: 'XR-8S Power', zone: 1 },
     ],
@@ -148,7 +148,7 @@ describe('ConcertPlatform', () => {
     const config = {
       platform: 'Concert',
       name: 'Concert',
-      host: '192.168.1.50',
+      host: '198.51.100.50',
     } as ConcertPlatformConfig
 
     new ConcertPlatform(log, config, api)
@@ -283,7 +283,7 @@ describe('ConcertPlatform', () => {
     const api = createMockApi()
     const log = createLog()
     const config = validConfig({
-      accessories: [{ type: 'power', name: 'Theater', zone: 1 }],
+      accessories: [{ type: 'power', name: 'Zone One', zone: 1 }],
     })
 
     const platform = new ConcertPlatform(log, config, api)
@@ -325,11 +325,11 @@ describe('ConcertPlatform', () => {
       'Concert',
       [stale],
     )
-    expect(cached.displayName).toBe('Theater')
+    expect(cached.displayName).toBe('Zone One')
     expect(cached.context).toEqual(expect.objectContaining({
       serialNumber: 'cached-serial-abc',
     }))
-    expect(log.info).toHaveBeenCalledWith('Renamed accessory "Old Name" → "Theater"')
+    expect(log.info).toHaveBeenCalledWith('Renamed accessory "Old Name" → "Zone One"')
     api.emit('shutdown')
   })
 
@@ -503,7 +503,7 @@ describe('ConcertPlatform', () => {
 
     // Without this line a bug report cannot say which build talked to what.
     expect(log.info).toHaveBeenCalledWith(
-      expect.stringMatching(/^homebridge-concert v\d+\.\d+\.\d+.* → 192\.168\.1\.50:50000 \(/),
+      expect.stringMatching(/^homebridge-concert v\d+\.\d+\.\d+.* → 198\.51\.100\.50:50000 \(/),
     )
     api.emit('shutdown')
   })
@@ -511,7 +511,7 @@ describe('ConcertPlatform', () => {
   it('notes when a cached accessory\'s receiver address has changed', () => {
     const api = createMockApi()
     const log = createLog()
-    const config = validConfig({ host: '192.168.1.60' })
+    const config = validConfig({ host: '198.51.100.60' })
 
     const platform = new ConcertPlatform(log, config, api)
     // Reachable only because the UUID no longer encodes the address: the same
@@ -519,7 +519,7 @@ describe('ConcertPlatform', () => {
     platform.configureAccessory({
       UUID: api.hap.uuid.generate('concert-z1:power'),
       displayName: 'XR-8S Power',
-      context: { kind: 'power', zone: 1, host: '192.168.1.50', port: 50_000 },
+      context: { kind: 'power', zone: 1, host: '198.51.100.50', port: 50_000 },
       getService: jest.fn(() => ({
         setCharacteristic: jest.fn().mockReturnThis(),
         getCharacteristic: jest.fn().mockReturnValue({
@@ -535,7 +535,7 @@ describe('ConcertPlatform', () => {
     api.emit('didFinishLaunching')
 
     expect(log.info).toHaveBeenCalledWith(
-      'XR-8S Power: receiver address changed 192.168.1.50:50000 → 192.168.1.60:50000',
+      'XR-8S Power: receiver address changed 198.51.100.50:50000 → 198.51.100.60:50000',
     )
     // The whole point: a moved receiver must not cost the user its HomeKit state.
     expect(api.unregisterPlatformAccessories).not.toHaveBeenCalled()
@@ -554,7 +554,7 @@ describe('ConcertPlatform', () => {
     // UUIDs used to be seeded with host:port. Replacing this accessory would cost
     // the user its room, scenes, and automations for no functional reason.
     const legacy = {
-      UUID: api.hap.uuid.generate('concert-192.168.1.50:50000:z1:vol:57'),
+      UUID: api.hap.uuid.generate('concert-198.51.100.50:50000:z1:vol:57'),
       displayName: 'XR-8S Volume',
       context: { kind: 'volumePreset', zone: 1, volume: 57, serialNumber: 'legacy-serial' },
       getService: jest.fn(() => ({
@@ -588,7 +588,7 @@ describe('ConcertPlatform', () => {
     const config = validConfig({
       accessories: [{ type: 'power', name: 'XR-8S Power', zone: 1 }],
     })
-    const legacyUuid = 'uuid-concert-192.168.1.50:50000:z1:power'
+    const legacyUuid = 'uuid-concert-198.51.100.50:50000:z1:power'
     // Shared across both launches, exactly as the on-disk cache would be.
     const context: Record<string, unknown> = { kind: 'power', zone: 1 }
     const makeCached = () => ({
@@ -653,7 +653,7 @@ describe('ConcertPlatform', () => {
 
     const platform = new ConcertPlatform(log, config, api)
     const makeLegacy = (volume: number) => ({
-      UUID: api.hap.uuid.generate(`concert-192.168.1.50:50000:z1:vol:${volume}`),
+      UUID: api.hap.uuid.generate(`concert-198.51.100.50:50000:z1:vol:${volume}`),
       displayName: `Legacy ${volume}`,
       context: { kind: 'volumePreset', zone: 1, volume },
       getService: jest.fn(() => ({
@@ -928,7 +928,7 @@ describe('ConcertPlatform', () => {
     const log = createLog()
     const platform = new ConcertPlatform(log, validConfig({
       host: '192.0.2.20',
-      accessories: [{ type: 'power', name: 'Theater', zone: 1 }],
+      accessories: [{ type: 'power', name: 'Zone One', zone: 1 }],
     }), api)
     const cached = {
       UUID: api.hap.uuid.generate('concert-z1:power'),
@@ -956,7 +956,7 @@ describe('ConcertPlatform', () => {
     expect(log.info).toHaveBeenCalledWith(
       'Old�forged line: receiver address changed 192.0.2.10:50000 → 192.0.2.20:50000',
     )
-    expect(log.info).toHaveBeenCalledWith('Renamed accessory "Old�forged line" → "Theater"')
+    expect(log.info).toHaveBeenCalledWith('Renamed accessory "Old�forged line" → "Zone One"')
     api.emit('shutdown')
   })
 

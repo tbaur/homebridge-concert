@@ -18,11 +18,11 @@ function accessoryWithContext(context: unknown): PlatformAccessory {
 
 describe('describeError', () => {
   it('surfaces the underlying cause, which is why errors carry one', () => {
-    const error = new ConnectionError('Connection to 192.168.1.50:50000 failed: reset', {
+    const error = new ConnectionError('Connection to 198.51.100.50:50000 failed: reset', {
       cause: new Error('ECONNRESET'),
     })
     expect(describeError(error)).toBe(
-      'Connection to 192.168.1.50:50000 failed: reset (cause: ECONNRESET)',
+      'Connection to 198.51.100.50:50000 failed: reset (cause: ECONNRESET)',
     )
   })
 

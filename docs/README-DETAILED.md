@@ -23,7 +23,7 @@ Install and a short options table live in the [README](../README.md). This page 
     {
       "platform": "Concert",
       "name": "Concert",
-      "host": "192.168.1.50",
+      "host": "198.51.100.50",
       "port": 50000,
       "model": "AudioControl Concert XR-8S",
       "accessories": [
@@ -149,9 +149,9 @@ Startup:
 
 ```text
 [Concert] Initializing Concert platform
-[Concert] homebridge-concert vX.Y.Z → 192.168.1.50:50000 (AudioControl Concert XR-8S)
-[Concert] Registering accessory "XR-8S Power" (z1:power) at 192.168.1.50:50000
-[Concert] Restored accessory "XR-8S Volume" (z1:vol:57) at 192.168.1.50:50000
+[Concert] homebridge-concert vX.Y.Z → 198.51.100.50:50000 (AudioControl Concert XR-8S)
+[Concert] Registering accessory "XR-8S Power" (z1:power) at 198.51.100.50:50000
+[Concert] Restored accessory "XR-8S Volume" (z1:vol:57) at 198.51.100.50:50000
 [Concert] Polling accessory state every 90s
 [Concert] Platform ready
 [Concert] XR-8S Power: ON (initial)
@@ -187,9 +187,9 @@ Still waking, 30 seconds after a volume or source On:
 The receiver is not answering. The first failure is a warning. On the third, the switch reports No Response. Later failures in the same streak are logged at debug, including the ones that say polling is paused, and warn again after an hour:
 
 ```text
-[Concert] XR-8S Power: poll failed: Timed out connecting to 192.168.1.50:50000 zone 1
+[Concert] XR-8S Power: poll failed: Timed out connecting to 198.51.100.50:50000 zone 1
 [Concert] XR-8S Power: state unknown after 3 failed polls; reporting No Response
-[Concert] XR-8S Power: poll failed: 192.168.1.50:50000 unreachable for 3 consecutive queries; pausing polls for 30s
+[Concert] XR-8S Power: poll failed: 198.51.100.50:50000 unreachable for 3 consecutive queries; pausing polls for 30s
 [Concert] XR-8S Power: poll recovered
 ```
 
@@ -210,7 +210,7 @@ Config that will not start:
 [Concert] 3 cached accessory(ies) will report No Response until the configuration is corrected.
 ```
 
-The host in these lines is the one in your config. The examples use `192.168.1.50`.
+The host in these lines is the one in your config. The examples use `198.51.100.50`.
 
 ## PagerDuty
 

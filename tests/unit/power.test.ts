@@ -80,7 +80,7 @@ function createPlatform() {
     displayName: 'XR-8S Power',
     context: {
       kind: 'power',
-      host: '192.168.1.50',
+      host: '198.51.100.50',
       port: 50_000,
       zone: 1,
       model: 'AudioControl Concert XR-8S',
@@ -298,7 +298,7 @@ describe('PowerAccessory', () => {
     // queries would outlive the budget. At the shipped 5s they stop short of it
     // on their own, so the declared ceiling would never be what ends the confirm.
     const client = new ConcertClient({
-      host: '192.168.1.50',
+      host: '198.51.100.50',
       requestTimeoutMs: POWER_CONFIRM_TIMEOUT_MS / 2,
       createConnection: createSilentConnection(),
     })
@@ -347,7 +347,7 @@ describe('PowerAccessory', () => {
     expect(infoService.setCharacteristic).toHaveBeenCalledWith('SerialNumber', 'persisted-serial')
     expect(infoService.setCharacteristic).not.toHaveBeenCalledWith(
       'SerialNumber',
-      expect.stringContaining('192.168.1.50'),
+      expect.stringContaining('198.51.100.50'),
     )
   })
 
