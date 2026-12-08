@@ -86,7 +86,7 @@ function createPlatform(source = 'cd') {
     displayName: 'XR-8S CD',
     context: {
       kind: 'sourcePreset',
-      host: '192.168.1.50',
+      host: '198.51.100.50',
       port: 50_000,
       zone: 1,
       model: 'AudioControl Concert XR-8S',
