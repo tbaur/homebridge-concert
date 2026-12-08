@@ -96,7 +96,7 @@ Use the GitHub issue template. Include:
 - Node.js version
 - Receiver model, and whether Control is IP and Standby Mode is IP and HDMI ON
 - Which switch (power, volume preset, or source preset) and which zone
-- The Concert platform block, with the host replaced by `192.168.1.50`
+- The Concert platform block, with the host replaced by `198.51.100.50`
 - Steps to reproduce
 - Expected vs actual behavior
 - Relevant logs

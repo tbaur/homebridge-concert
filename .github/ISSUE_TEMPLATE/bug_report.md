@@ -45,10 +45,10 @@ Paste relevant logs here
 
 ## Configuration
 
-Paste the Concert platform block with the host replaced by `192.168.1.50`.
+Paste the Concert platform block with the host replaced by `198.51.100.50`.
 
 ```
-Paste the Concert platform block here. Replace the host with 192.168.1.50.
+Paste the Concert platform block here. Replace the host with 198.51.100.50.
 ```
 
 ## Additional Context

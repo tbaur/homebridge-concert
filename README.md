@@ -61,7 +61,7 @@ Or in `config.json`:
     {
       "platform": "Concert",
       "name": "Concert",
-      "host": "192.168.1.50",
+      "host": "198.51.100.50",
       "port": 50000,
       "model": "AudioControl Concert XR-8S",
       "accessories": [
