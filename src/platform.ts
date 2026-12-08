@@ -320,6 +320,9 @@ export default class ConcertPlatform implements DynamicPlatformPlugin {
 
     this.startPolling(config.refreshRateSec)
     this.startRefreshAll()
+    // The same last startup line as the other plugins. Each accessory's
+    // `(initial)` line follows once the first refresh answers.
+    this.log.info('Platform ready')
   }
 
   /**
