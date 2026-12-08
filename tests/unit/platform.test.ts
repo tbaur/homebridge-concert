@@ -156,6 +156,22 @@ describe('ConcertPlatform', () => {
 
     expect(log.error).toHaveBeenCalledWith(expect.stringContaining('accessories'))
     expect(api.registerPlatformAccessories).not.toHaveBeenCalled()
+    expect(log.info).not.toHaveBeenCalledWith('Platform ready')
+  })
+
+  it('says Platform ready once polling has started, as its last startup line', () => {
+    const api = createMockApi()
+    const log = createLog()
+
+    new ConcertPlatform(log, validConfig(), api)
+    api.emit('didFinishLaunching')
+
+    const lines = (log.info as jest.Mock).mock.calls.map((call) => call[0] as string)
+    const polling = lines.findIndex((line) => line.startsWith('Polling accessory state'))
+    expect(polling).toBeGreaterThanOrEqual(0)
+    expect(lines.indexOf('Platform ready')).toBe(polling + 1)
+    expect(lines.filter((line) => line === 'Platform ready')).toHaveLength(1)
+    api.emit('shutdown')
   })
 
   it('reports a discovery failure instead of throwing into Homebridge', () => {
@@ -803,6 +819,7 @@ describe('ConcertPlatform', () => {
 
     // Announcing a poll interval that nothing polls sends the operator hunting.
     expect(log.info).not.toHaveBeenCalledWith(expect.stringContaining('Polling accessory state'))
+    expect(log.info).not.toHaveBeenCalledWith('Platform ready')
     expect(log.error).toHaveBeenCalledWith(expect.stringContaining('nothing will be polled'))
     api.emit('shutdown')
   })
