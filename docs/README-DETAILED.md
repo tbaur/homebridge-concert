@@ -153,7 +153,12 @@ Startup:
 [Concert] Registering accessory "XR-8S Power" (z1:power) at 198.51.100.50:50000
 [Concert] Restored accessory "XR-8S Volume" (z1:vol:57) at 198.51.100.50:50000
 [Concert] Polling accessory state every 90s
+[Concert] Platform ready
+[Concert] XR-8S Power: ON (initial)
+[Concert] XR-8S Volume: OFF (level 40, initial)
 ```
+
+`Platform ready` means setup is finished. The `(initial)` lines follow, one per accessory, once the first read of the receiver answers. If no accessory could be set up, nothing is polled and `Platform ready` is not logged.
 
 A listen shortcut:
 
