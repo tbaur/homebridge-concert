@@ -33,7 +33,7 @@ This plugin implements:
 - **Request timeouts** - Connect and command waits are bounded so a stalled receiver cannot hang the event loop
 - **Response size cap** - TCP response buffers are capped to avoid unbounded memory growth from a misbehaving peer
 - **Wire data is never trusted** - Response frames are bounds-checked before every read, answer codes are looked up through a `Map` rather than a plain object, and unknown or out-of-range payloads raise a typed `ProtocolError`
-- **Dependency auditing** - The Tests workflow runs `npm audit --omit=dev --audit-level=moderate` and fails on any runtime advisory (trivially clean, since there are none, and it must stay that way), and reports development dependency advisories without failing. Tests is not a required status check, so the audit is advisory at merge time. OSV-Scanner covers the full tree on pull requests, merge groups, pushes to `main`, and a weekly schedule
+- **Dependency auditing** - The Tests workflow runs `npm audit` and fails on any moderate or worse runtime advisory (trivially clean, since there are none, and it must stay that way) or any high or worse advisory anywhere in the tree. Its `security` job is a required check, and the publish job repeats the runtime audit before every release. OSV-Scanner covers the full tree on pull requests, merge groups, pushes to `main`, and a weekly schedule
 - **Pinned supply chain** - GitHub Actions and reusable workflows are pinned to commit SHAs, the npm CLI used by the publish job (which holds OIDC publish authority) is pinned to an explicit version, and that job installs with `--ignore-scripts` so no dependency install script runs where publishing credentials are available
 
 ## Best Practices for Users
