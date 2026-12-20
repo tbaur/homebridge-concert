@@ -120,7 +120,7 @@ npx tsc --noEmit -p tsconfig.test.json # type-check src + tests together
 npm test                              # jest with coverage (NODE_ENV=test)
 ```
 
-`npm install` does not build: there is no `prepare` script, because it would rewrite the committed `dist/` on every install and dirty the working tree. Run `npm run build` yourself and commit the result. Publishing is still safe — `prepublishOnly` cleans and rebuilds.
+`npm install` does not build: there is no `prepare` script, because it would rewrite the committed `dist/` on every install and dirty the working tree. Run `npm run build` yourself and commit the result. Publishing is still safe: a release rebuilds from a clean `dist/` and fails if the result differs from the committed one.
 
 ## Run it in Homebridge
 
