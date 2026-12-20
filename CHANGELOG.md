@@ -2,6 +2,13 @@
 
 All notable changes to this project are documented in this file. This file is maintained automatically by [release-please](https://github.com/googleapis/release-please) based on [Conventional Commits](https://www.conventionalcommits.org).
 
+## [2.2.1](https://github.com/tbaur/homebridge-concert/compare/v2.2.0...v2.2.1) (2026-12-20)
+
+
+### Bug Fixes
+
+* keep lint and test tools away from the published package ([98b6b8f](https://github.com/tbaur/homebridge-concert/commit/98b6b8f3d492cdb7e7aeaa1876bb120ff102ac19))
+
 ## [2.2.0](https://github.com/tbaur/homebridge-concert/compare/v2.1.5...v2.2.0) (2026-12-08)
 
 
