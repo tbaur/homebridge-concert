@@ -144,8 +144,11 @@ exports.POLL_FAILURE_REWARN_MS = 3_600_000;
  * `OPERATION_TIMED_OUT` to the controller and discarding whatever the handler
  * eventually returns. So a set has to answer well inside that window and finish
  * any longer work in the background.
+ *
+ * Kept just under the warning. It has to hold one resend on the open connection
+ * and then {@link RECONNECT_RESERVE_MS}.
  */
-exports.HOMEKIT_WRITE_BUDGET_MS = 2_500;
+exports.HOMEKIT_WRITE_BUDGET_MS = 2_800;
 /**
  * Part of a write's budget kept back to connect again when the open connection
  * stays silent.
@@ -153,18 +156,20 @@ exports.HOMEKIT_WRITE_BUDGET_MS = 2_500;
  * A receiver that lost power leaves the connection open, and its silence looks
  * the same as that of a receiver that is busy waking. A new connection tells
  * them apart: only a receiver that is there accepts one. A LAN connect takes
- * milliseconds, and the wait that remains still covers one resend
- * ({@link DEFAULT_REQUEST_RESEND_MS}).
+ * milliseconds, but one whose first packet is lost takes a second longer, which
+ * is when the system sends it again. The wait that remains still covers one
+ * resend ({@link DEFAULT_REQUEST_RESEND_MS}).
  */
-exports.RECONNECT_RESERVE_MS = 1_000;
+exports.RECONNECT_RESERVE_MS = 1_300;
 /**
- * Shortest dial that shows that the receiver is gone when nothing accepts it.
+ * How long dials must go unaccepted to show that the receiver is gone.
  *
  * A write can get its turn with only a moment left, and a dial cut off then
- * proves nothing. A LAN connect takes milliseconds. This has to stay below
- * {@link RECONNECT_RESERVE_MS}, which is what a write keeps back for its dial.
+ * proves nothing. Long enough for the system to send a lost first packet again,
+ * after a second. This has to stay below {@link RECONNECT_RESERVE_MS}, which is
+ * what a write keeps back for its dial.
  */
-exports.MIN_DIAL_MS = 500;
+exports.MIN_DIAL_MS = 1_150;
 /**
  * Overall budget for a power set, including post-ack verification.
  *

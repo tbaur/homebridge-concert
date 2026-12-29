@@ -106,19 +106,18 @@ class ConcertClient {
     /** Data of the last state frame per `command:zone`, to tell a change from a repeat. */
     lastStateFrames = new Map();
     /**
-     * True when the receiver accepted the latest dial that had a fair chance.
-     * See {@link isReceiverThere}.
+     * How long dials have gone unaccepted since the last accepted one, in ms.
+     * Infinite after a failed dial, and until the first accepted one. See
+     * {@link isReceiverThere}.
      */
-    isLastDialAccepted = false;
+    unacceptedDialMs = Infinity;
     /** Aborts pending retry sleeps and in-flight requests on shutdown. */
     shutdown = new AbortController();
     isClosed = false;
-    /** Consecutive query failures, used to open {@link queryBreakerOpenUntil}. */
-    consecutiveQueryFailures = 0;
-    /** Epoch ms until which queries fail fast instead of dialing an absent receiver. */
-    queryBreakerOpenUntil = 0;
-    /** How many times the breaker has opened without an intervening success. */
-    queryBreakerOpenCount = 0;
+    /** Pauses the scheduled polls. Only their own failures count. */
+    pollBreaker = closedBreaker();
+    /** Pauses the re-reads between polls. Every failure counts. */
+    rereadBreaker = closedBreaker();
     /** Newest write id per `kind:zone`. An intent whose id is older is stale. */
     latestWrite = new Map();
     /**
@@ -180,29 +179,25 @@ class ConcertClient {
      * A preset asks this after it failed, because a zone in standby and a zone
      * that is still booting refuse a command in the same way. The receiver is
      * asked again rather than trusting the last poll, which may be older than
-     * someone's use of the remote.
-     *
-     * @param options.wasRefused - The receiver answered the preset with a
-     *   refusal. Only then may the last known state stand in for a reading that
-     *   gets no answer. Silence alone also fits a zone that was just turned on
-     *   with the remote.
+     * someone's use of the remote. No answer, or a refused power query, is not a
+     * reading: a zone in standby answers that query, and one that boots may not.
      */
     async isInStandby(zone, options) {
         const resolvedZone = this.resolveZone(zone);
-        if (this.isWaking(resolvedZone)) {
+        // Once the zone was seen on, the remote may have turned it off again.
+        const wasSeenOn = this.powerOnByZone.get(resolvedZone)?.wasSeenOn === true;
+        if (this.isWaking(resolvedZone) && !wasSeenOn) {
             return false;
         }
         try {
-            await this.readPowerState(resolvedZone, deadlineFrom(options));
+            const on = await this.readPowerState(resolvedZone, deadlineFrom(options));
+            // Checked again: a power-on may have arrived while the query was out.
+            return !on && !this.isWaking(resolvedZone);
         }
         catch (error) {
             this.log.debug?.(`Zone ${resolvedZone} standby check failed: ${(0, errors_2.describeError)(error)}`);
-            if (options?.wasRefused !== true) {
-                return false;
-            }
+            return false;
         }
-        // Checked again: a power-on may have arrived while the query was out.
-        return !this.isWaking(resolvedZone) && this.getLastPowerState(resolvedZone) === false;
     }
     /**
      * True when the receiver took a power-on so recently that it may be booting.
@@ -218,13 +213,13 @@ class ConcertClient {
      *
      * For a write that got no answer. A receiver that lost power leaves its
      * connection open but accepts no new one, and a write keeps enough time back
-     * to have one dialed. So the latest dial decides, and not whether a
-     * connection is open when the write gives up: another write may have dropped
-     * it a moment before.
+     * to have one dialed. So the dials decide, and not whether a connection is
+     * open when the write gives up: another write may have dropped it a moment
+     * before. Dials that were cut short add up, because each one asked again.
      */
     isReceiverThere(zone) {
-        const isDialStuck = this.session !== undefined && isUnacceptedDial(this.session);
-        return this.isBooting(zone) || (this.isLastDialAccepted && !isDialStuck);
+        const dialingMs = this.session === undefined ? 0 : unacceptedMs(this.session);
+        return this.isBooting(zone) || this.unacceptedDialMs + dialingMs < settings_1.MIN_DIAL_MS;
     }
     /**
      * Start a HomeKit write of `kind` on `zone`, making any earlier one stale.
@@ -285,14 +280,19 @@ class ConcertClient {
      * An absent receiver otherwise costs every accessory a full connect+retry
      * cycle on every poll tick, which can consume most of the poll interval.
      * Only queries consult the breaker — a HomeKit set is a deliberate user
-     * action and always gets to try.
+     * action and always gets to try. A re-read waits out both pauses, a
+     * scheduled poll only its own.
      */
-    assertQueryAllowed() {
-        const cooldownRemaining = this.queryBreakerOpenUntil - Date.now();
+    assertQueryAllowed(reason) {
+        const { pollBreaker, rereadBreaker } = this;
+        const breaker = reason === 'poll' || pollBreaker.openUntil > rereadBreaker.openUntil
+            ? pollBreaker
+            : rereadBreaker;
+        const cooldownRemaining = breaker.openUntil - Date.now();
         if (cooldownRemaining <= 0) {
             return;
         }
-        throw new errors_1.ConnectionError(`${this.host}:${this.port} unreachable for ${this.consecutiveQueryFailures} `
+        throw new errors_1.ConnectionError(`${this.host}:${this.port} unreachable for ${breaker.failures} `
             + `consecutive queries; pausing polls for ${Math.ceil(cooldownRemaining / 1000)}s`, { paused: true });
     }
     /**
@@ -315,13 +315,12 @@ class ConcertClient {
     }
     /** A completed exchange proves the receiver is reachable; reset the breaker. */
     noteReachable() {
-        if (this.consecutiveQueryFailures > 0) {
+        if (this.rereadBreaker.failures > 0) {
             this.log.debug?.(`${this.host}:${this.port} reachable again after `
-                + `${this.consecutiveQueryFailures} failed queries`);
+                + `${this.rereadBreaker.failures} failed queries`);
         }
-        this.consecutiveQueryFailures = 0;
-        this.queryBreakerOpenUntil = 0;
-        this.queryBreakerOpenCount = 0;
+        this.pollBreaker = closedBreaker();
+        this.rereadBreaker = closedBreaker();
     }
     /**
      * Count a transport failure and open the breaker once the threshold is hit.
@@ -330,32 +329,36 @@ class ConcertClient {
      * sweep issues a query per command type, so counting per query advanced the
      * backoff several steps at a time and pushed recovery minutes past the point
      * the receiver came back.
+     *
+     * Only a scheduled poll may pause the polls. Someone who keeps opening the
+     * Home app in an outage would otherwise use up the dials, and the polls that
+     * count toward the offline page would all find polling paused. The re-reads
+     * that person sets off get a pause of their own, so that they do not dial a
+     * receiver that says nothing over and over.
      */
-    noteUnreachable() {
-        this.consecutiveQueryFailures += 1;
-        if (this.consecutiveQueryFailures < settings_1.QUERY_BREAKER_FAILURE_THRESHOLD) {
+    noteUnreachable(reason) {
+        this.countFailure(this.rereadBreaker, 're-reads');
+        if (reason === 'poll') {
+            this.countFailure(this.pollBreaker, 'polls');
+        }
+    }
+    countFailure(breaker, paused) {
+        breaker.failures += 1;
+        if (breaker.failures < settings_1.QUERY_BREAKER_FAILURE_THRESHOLD || Date.now() < breaker.openUntil) {
             return;
         }
-        if (Date.now() < this.queryBreakerOpenUntil) {
-            return;
-        }
-        const cooldownMs = Math.min(settings_1.QUERY_BREAKER_BASE_COOLDOWN_MS * 2 ** this.queryBreakerOpenCount, settings_1.QUERY_BREAKER_MAX_COOLDOWN_MS);
-        this.queryBreakerOpenCount += 1;
-        this.queryBreakerOpenUntil = Date.now() + cooldownMs;
-        this.log.debug?.(`Pausing queries to ${this.host}:${this.port} for ${Math.round(cooldownMs / 1000)}s`);
+        const cooldownMs = Math.min(settings_1.QUERY_BREAKER_BASE_COOLDOWN_MS * 2 ** breaker.openCount, settings_1.QUERY_BREAKER_MAX_COOLDOWN_MS);
+        breaker.openCount += 1;
+        breaker.openUntil = Date.now() + cooldownMs;
+        this.log.debug?.(`Pausing ${paused} of ${this.host}:${this.port} for ${Math.round(cooldownMs / 1000)}s`);
     }
     /**
      * Run a query, keeping the breaker state in sync. Only transport failures
      * count as unreachable. A ProtocolError means the receiver answered, so it
      * closes the breaker just as a success does.
-     *
-     * Only a scheduled poll may open the breaker or lengthen its pause. Someone
-     * who keeps opening the Home app in an outage would otherwise use up the
-     * dials, and the polls that count toward the offline page would all find
-     * polling paused.
      */
     async trackQuery(reason, run) {
-        this.assertQueryAllowed();
+        this.assertQueryAllowed(reason);
         try {
             const result = await run();
             this.noteReachable();
@@ -365,8 +368,8 @@ class ConcertClient {
             if (error instanceof errors_1.ProtocolError) {
                 this.noteReachable();
             }
-            else if (error instanceof errors_1.ConnectionError && !error.paused && reason === 'poll') {
-                this.noteUnreachable();
+            else if (error instanceof errors_1.ConnectionError && !error.paused) {
+                this.noteUnreachable(reason);
             }
             throw error;
         }
@@ -432,6 +435,10 @@ class ConcertClient {
      * A single dropped request never gets here: {@link writeRequest} resends it
      * on the same socket. Reaching this means the socket failed or stayed silent
      * for the whole request timeout, so it was dropped and this dials again.
+     *
+     * An attempt that {@link interruptQuery} cut short does not count. It had no
+     * fair try, and a few quick taps would otherwise use up every check of a
+     * power command that is being confirmed.
      */
     async withQueryRetry(operation, run, deadline) {
         const attempts = 1 + settings_1.STATE_QUERY_RETRIES;
@@ -442,6 +449,9 @@ class ConcertClient {
             }
             catch (error) {
                 lastError = error;
+                if (error instanceof errors_1.ConnectionError && error.paused) {
+                    attempt -= 1;
+                }
                 const isLastAttempt = attempt >= attempts;
                 if (!(error instanceof errors_1.ConnectionError) || isLastAttempt || isExpired(deadline)) {
                     throw error;
@@ -480,6 +490,14 @@ class ConcertClient {
             return (0, protocol_1.isPowerOn)(response.data);
         }, deadline), deadline);
         this.rememberPowerState(zone, on);
+        const powerOn = this.powerOnByZone.get(zone);
+        if (on && powerOn) {
+            powerOn.wasSeenOn = true;
+        }
+        else if (powerOn?.wasSeenOn === true) {
+            // Turned off with the remote since. Nothing is waking the zone now.
+            this.powerOnByZone.delete(zone);
+        }
         return on;
     }
     /** Power the zone on (discrete RC5 Power On). */
@@ -521,7 +539,7 @@ class ConcertClient {
         // knows the zone is waking even if its own command goes out first.
         const earlier = this.powerOnByZone.get(resolvedZone);
         const powerOn = on
-            ? { startedAt: Date.now(), confirmed: this.isBooting(resolvedZone) }
+            ? { startedAt: Date.now(), confirmed: this.isBooting(resolvedZone), wasSeenOn: false }
             : undefined;
         if (powerOn) {
             this.powerOnByZone.set(resolvedZone, powerOn);
@@ -612,9 +630,6 @@ class ConcertClient {
             return await set.read() === set.expected;
         }
         catch (error) {
-            if (error instanceof errors_1.ProtocolError) {
-                return false;
-            }
             if (error instanceof errors_1.ClientClosedError) {
                 throw error;
             }
@@ -983,7 +998,7 @@ class ConcertClient {
                 pending.connectTimer = undefined;
             }
             session.connected = true;
-            this.isLastDialAccepted = true;
+            this.unacceptedDialMs = 0;
             this.armAndWrite(session, pending, deadline);
         };
         session.onConnect = onConnect;
@@ -1157,6 +1172,8 @@ class ConcertClient {
     /** Pass on that a state frame nobody asked for says something new. */
     noteUnaskedState(response) {
         if (this.rememberStateFrame(response)) {
+            // Any frame shows that it is there, so the read this asks for may dial.
+            this.noteReachable();
             this.onAnnounced?.();
         }
     }
@@ -1240,7 +1257,7 @@ class ConcertClient {
     }
     handleSocketError(session, error) {
         if (!session.connected) {
-            this.isLastDialAccepted = false;
+            this.unacceptedDialMs = Infinity;
         }
         const pending = session.pending;
         if (pending && !pending.settled) {
@@ -1255,7 +1272,7 @@ class ConcertClient {
             return;
         }
         if (!session.connected) {
-            this.isLastDialAccepted = false;
+            this.unacceptedDialMs = Infinity;
         }
         const pending = session.pending;
         if (pending && !pending.settled) {
@@ -1277,9 +1294,7 @@ class ConcertClient {
             return;
         }
         session.dropped = true;
-        if (isUnacceptedDial(session)) {
-            this.isLastDialAccepted = false;
-        }
+        this.unacceptedDialMs += unacceptedMs(session);
         if (this.session === session) {
             this.session = undefined;
         }
@@ -1312,9 +1327,13 @@ function reconnectReserve(deadline) {
         ? settings_1.RECONNECT_RESERVE_MS
         : 0;
 }
-/** True for a dial that had a fair chance and that nothing accepted. */
-function isUnacceptedDial(session) {
-    return !session.connected && Date.now() - session.dialedAt >= settings_1.MIN_DIAL_MS;
+/** How long a dial has gone unaccepted, in ms. Zero for an accepted connection. */
+function unacceptedMs(session) {
+    return session.connected ? 0 : Date.now() - session.dialedAt;
+}
+/** A query breaker that has counted nothing yet. */
+function closedBreaker() {
+    return { failures: 0, openUntil: 0, openCount: 0 };
 }
 /** Commands whose answer is the state of a setting. An RC5 echo only repeats a key. */
 const STATE_COMMANDS = new Set([protocol_1.COMMAND_POWER, protocol_1.COMMAND_VOLUME, protocol_1.COMMAND_SOURCE]);

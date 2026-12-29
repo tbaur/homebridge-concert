@@ -27,7 +27,7 @@ export declare class SourcePresetAccessory extends PresetSwitchAccessory {
     protected beginPresetWrite(): WriteIntent;
     protected applyPresetNow(timeoutMs: number, intent: WriteIntent): Promise<void>;
     protected applyPresetWhenReady(intent: WriteIntent): Promise<void>;
-    protected confirmStandby(timeoutMs: number, wasRefused: boolean): Promise<boolean>;
+    protected confirmStandby(timeoutMs: number): Promise<boolean>;
     protected observeState(reason: RefreshReason): Promise<StateObservation>;
     protected isZoneInStandby(): boolean;
 }

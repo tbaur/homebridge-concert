@@ -50,8 +50,8 @@ class SourcePresetAccessory extends preset_accessory_1.PresetSwitchAccessory {
         // Retries politely while the XR finishes waking so Shortcuts need no Wait.
         await this.client.setSourceWhenReady(this.targetSource, this.zone, { intent });
     }
-    async confirmStandby(timeoutMs, wasRefused) {
-        return this.client.isInStandby(this.zone, { timeoutMs, wasRefused });
+    async confirmStandby(timeoutMs) {
+        return this.client.isInStandby(this.zone, { timeoutMs });
     }
     async observeState(reason) {
         const current = await this.client.getSource(this.zone, reason);

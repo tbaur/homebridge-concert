@@ -50,6 +50,11 @@ export abstract class SwitchAccessory implements RefreshableAccessory {
   private hasObservedState = false
   /** Consecutive failed polls; state becomes unknown once it reaches the limit. */
   private consecutivePollFailures = 0
+  /**
+   * How this walk's re-read failed. It does not count toward the streak, unless
+   * {@link countAsPoll} finds that a scheduled poll joined the walk.
+   */
+  private uncountedFailure?: string
   /** When the current failure streak was last reported at warn level. */
   private lastPollFailureWarnAt = 0
   /** A set that outlived its HomeKit write and is still completing. */
@@ -163,6 +168,7 @@ export abstract class SwitchAccessory implements RefreshableAccessory {
    * HDMI-CEC, etc. — not a HomeKit write handled by this plugin.
    */
   async refresh(reason: RefreshReason = 'poll'): Promise<void> {
+    this.uncountedFailure = undefined
     if (this.shouldSkipPoll()) {
       return
     }
@@ -174,6 +180,13 @@ export abstract class SwitchAccessory implements RefreshableAccessory {
       this.refreshInFlight = undefined
     })
     return this.refreshInFlight
+  }
+
+  countAsPoll(): void {
+    if (this.uncountedFailure !== undefined) {
+      this.noteRefreshFailed(this.uncountedFailure, 'poll')
+      this.uncountedFailure = undefined
+    }
   }
 
   private async runRefresh(reason: RefreshReason): Promise<void> {
@@ -190,7 +203,7 @@ export abstract class SwitchAccessory implements RefreshableAccessory {
       }
       // Keep the last known On value: a transient timeout must not flip the
       // switch and then log a fake "(external)" change when the poll recovers.
-      this.noteRefreshFailed(error, reason)
+      this.noteRefreshFailed(describeError(error), reason)
     }
   }
 
@@ -215,6 +228,7 @@ export abstract class SwitchAccessory implements RefreshableAccessory {
     this.isOn = on
     this.hasObservedState = true
     this.valueBeforeSet = undefined
+    this.uncountedFailure = undefined
     this.consecutivePollFailures = 0
     // Clears the warn ratchet too. Resetting only the counter meant a recovery
     // silently ended a failure streak without saying so, and demoted the *next*
@@ -448,15 +462,14 @@ export abstract class SwitchAccessory implements RefreshableAccessory {
     return new HapStatusError(status)
   }
 
-  private noteRefreshFailed(error: unknown, reason: RefreshReason): void {
-    const message = describeError(error)
-
+  private noteRefreshFailed(message: string, reason: RefreshReason): void {
     if (reason === 'post-set') {
       // The receiver routinely rejects reads for ~20s after waking, so a failure
       // on this opportunistic re-read is expected. Reporting it at warn — or
       // counting it toward the "No Response" streak — would raise a false alarm
       // every time the user powers on.
       this.platform.log.debug(`${this.displayName}: post-set re-read failed: ${message}`)
+      this.uncountedFailure = message
       return
     }
 

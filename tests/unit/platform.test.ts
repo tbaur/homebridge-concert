@@ -18,11 +18,15 @@ import ConcertPlatform from '../../src/platform'
 import {
   ANNOUNCED_SETTLE_MS,
   DEFAULT_REFRESH_RATE_SEC,
+  DEFAULT_REQUEST_TIMEOUT_MS,
+  POLL_FAILURES_BEFORE_UNKNOWN,
   READ_REFRESH_GAP_MS,
+  STATE_QUERY_RETRY_MS,
   UNREACHABLE_POLLS_BEFORE_PAGE,
 } from '../../src/settings'
 import type { ConcertPlatformConfig } from '../../src/types'
-import { createFakeSwitch } from './fake-hap'
+import { advanceInSteps, createFakeSwitch } from './fake-hap'
+import { FakeReceiver } from './fake-receiver'
 
 type TestApi = API & { emit: (event: string) => void }
 
@@ -1097,6 +1101,39 @@ describe('ConcertPlatform', () => {
 describe('ConcertPlatform in an outage', () => {
   afterEach(() => {
     jest.useRealTimers()
+  })
+
+  it('reports No Response after the same number of polls when each one joins the walk of a read', async () => {
+    jest.useFakeTimers({ now: 0 })
+    const receiver = new FakeReceiver()
+    receiver.isOn = true
+    jest.spyOn(net, 'createConnection').mockImplementation(receiver.createConnection)
+    const log = createLog()
+    const api = createMockApi()
+    const platform = new ConcertPlatform(log, validConfig({
+      accessories: [
+        { type: 'power', name: 'Power', zone: 1 },
+        { type: 'volumePreset', name: 'Volume', zone: 1, volume: 40 },
+      ],
+    }), api)
+    api.emit('didFinishLaunching')
+    await advanceInSteps(1_000)
+    receiver.isReachable = false
+
+    // Power has just failed, and volume is being asked, when the poll comes.
+    const powerFailsAfterMs = 2 * DEFAULT_REQUEST_TIMEOUT_MS + STATE_QUERY_RETRY_MS
+    for (let poll = 1; poll <= POLL_FAILURES_BEFORE_UNKNOWN; poll++) {
+      await advanceInSteps(poll * DEFAULT_REFRESH_RATE_SEC * 1_000 - powerFailsAfterMs - 1_000 - Date.now())
+      platform.refreshOnRead()
+      await advanceInSteps(powerFailsAfterMs + 1_000)
+    }
+    await advanceInSteps(2 * powerFailsAfterMs)
+    for (const name of ['Power', 'Volume']) {
+      expect(log.warn).toHaveBeenCalledWith(
+        `${name}: state unknown after ${POLL_FAILURES_BEFORE_UNKNOWN} failed polls; reporting No Response`,
+      )
+    }
+    api.emit('shutdown')
   })
 
   it('pages after the same number of polls, however often HomeKit reads a switch', async () => {

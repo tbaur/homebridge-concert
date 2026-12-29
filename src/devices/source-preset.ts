@@ -66,8 +66,8 @@ export class SourcePresetAccessory extends PresetSwitchAccessory {
     await this.client.setSourceWhenReady(this.targetSource, this.zone, { intent })
   }
 
-  protected async confirmStandby(timeoutMs: number, wasRefused: boolean): Promise<boolean> {
-    return this.client.isInStandby(this.zone, { timeoutMs, wasRefused })
+  protected async confirmStandby(timeoutMs: number): Promise<boolean> {
+    return this.client.isInStandby(this.zone, { timeoutMs })
   }
 
   protected async observeState(reason: RefreshReason): Promise<StateObservation> {

@@ -35,6 +35,11 @@ export declare abstract class SwitchAccessory implements RefreshableAccessory {
     private hasObservedState;
     /** Consecutive failed polls; state becomes unknown once it reaches the limit. */
     private consecutivePollFailures;
+    /**
+     * How this walk's re-read failed. It does not count toward the streak, unless
+     * {@link countAsPoll} finds that a scheduled poll joined the walk.
+     */
+    private uncountedFailure?;
     /** When the current failure streak was last reported at warn level. */
     private lastPollFailureWarnAt;
     /** A set that outlived its HomeKit write and is still completing. */
@@ -84,6 +89,7 @@ export declare abstract class SwitchAccessory implements RefreshableAccessory {
      * HDMI-CEC, etc. — not a HomeKit write handled by this plugin.
      */
     refresh(reason?: RefreshReason): Promise<void>;
+    countAsPoll(): void;
     private runRefresh;
     private applyObservation;
     /** Remember confirmed state so HomeKit gets stop reporting "No Response". */

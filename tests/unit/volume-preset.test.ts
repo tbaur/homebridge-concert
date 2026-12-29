@@ -879,13 +879,17 @@ describe('VolumePresetAccessory', () => {
       client.close()
     })
 
-    it('keeps trying when the zone was just turned on with the remote', async () => {
+    it.each([
+      ['answers nothing', { isSilent: true }],
+      ['refuses everything', { isRefusing: true }],
+      ['refuses the volume and then answers nothing', { stallsAfterRefusal: true }],
+    ])('keeps trying when the zone was just turned on with the remote and %s', async (_name, fault) => {
       const receiver = new FakeReceiver()
       const { client, presets: [preset] } = await createPresets(receiver, 57)
-      // The last poll says standby. The zone boots now, and answers nothing yet.
+      // The last poll says standby. The zone boots now.
       expect(client.getLastPowerState(1)).toBe(false)
       receiver.isOn = true
-      receiver.isSilent = true
+      Object.assign(receiver, fault)
       receiver.readyAt = 12_000
 
       const write = preset.onChar.write(true)
@@ -893,7 +897,7 @@ describe('VolumePresetAccessory', () => {
       await expect(write).resolves.toBeUndefined()
 
       await advanceInSteps(8_000)
-      receiver.isSilent = false
+      Object.assign(receiver, { isSilent: false, isRefusing: false, stallsAfterRefusal: false })
       await advanceInSteps(10_000)
       expect(receiver.appliedVolumes).toEqual([57])
       expect(preset.state.value).toBe(true)

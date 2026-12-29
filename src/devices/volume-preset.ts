@@ -57,8 +57,8 @@ export class VolumePresetAccessory extends PresetSwitchAccessory {
     await this.client.setVolumeWhenReady(this.targetVolume, this.zone, { intent })
   }
 
-  protected async confirmStandby(timeoutMs: number, wasRefused: boolean): Promise<boolean> {
-    return this.client.isInStandby(this.zone, { timeoutMs, wasRefused })
+  protected async confirmStandby(timeoutMs: number): Promise<boolean> {
+    return this.client.isInStandby(this.zone, { timeoutMs })
   }
 
   protected async observeState(reason: RefreshReason): Promise<StateObservation> {

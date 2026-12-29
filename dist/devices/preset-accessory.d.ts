@@ -33,12 +33,8 @@ export declare abstract class PresetSwitchAccessory extends SwitchAccessory {
     protected abstract applyPresetNow(timeoutMs: number, intent: WriteIntent): Promise<void>;
     /** Apply the preset, waiting out a cold wake. May run far longer than a write. */
     protected abstract applyPresetWhenReady(intent: WriteIntent): Promise<void>;
-    /**
-     * Ask the receiver whether the zone is in standby with nothing waking it.
-     *
-     * @param wasRefused - The receiver refused the preset, rather than not answering it
-     */
-    protected abstract confirmStandby(timeoutMs: number, wasRefused: boolean): Promise<boolean>;
+    /** Ask the receiver whether the zone is in standby with nothing waking it. */
+    protected abstract confirmStandby(timeoutMs: number): Promise<boolean>;
     /**
      * Set On applies the preset; set Off leaves the receiver alone.
      *

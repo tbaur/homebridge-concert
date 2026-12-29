@@ -606,6 +606,11 @@ class ConcertPlatform {
             // A post-set walk can clear the page when a reply arrives, but only a
             // scheduled poll counts toward the three unreachable cycles.
             if (completed && !this.stopped && this.refreshAllReason === 'poll') {
+                // The poll may have joined a walk that someone's read had started. That
+                // walk is this poll then, with everything that failed before it came.
+                for (const handler of [...this.powerHandlers, ...this.presetHandlers]) {
+                    handler.countAsPoll();
+                }
                 this.signals?.finishPollCycle();
             }
         }

@@ -112,7 +112,7 @@ class PresetSwitchAccessory extends switch_accessory_1.SwitchAccessory {
                 throw error;
             }
             const remainingMs = settings_1.HOMEKIT_WRITE_BUDGET_MS - (Date.now() - startedAt);
-            if (await this.confirmStandby(remainingMs, error instanceof errors_1.ProtocolError)) {
+            if (await this.confirmStandby(remainingMs)) {
                 // Someone may have turned the zone off since the last poll, and then
                 // every switch on it is out of date.
                 this.platform.requestRefresh();

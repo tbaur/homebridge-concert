@@ -43,6 +43,10 @@ export class FakeReceiver {
   isSilent = false
   /** False for a receiver that applies a power command without echoing it. */
   echoesPower = true
+  /** True while it refuses everything, also the power query. */
+  isRefusing = false
+  /** True for a receiver that goes silent once it has refused a volume. */
+  stallsAfterRefusal = false
   /** True while it refuses power commands, as a booting zone may. */
   refusesPower = false
   /** How long it takes to accept a connection. Needs fake timers when not zero. */
@@ -95,6 +99,9 @@ export class FakeReceiver {
       ? undefined
       : Buffer.from([0x21, zone, command, answer, data.length, ...data, 0x0d]))
 
+    if (this.isRefusing) {
+      return frame(ANSWER_INVALID_STATE)
+    }
     if (command === COMMAND_RC5) {
       const [system, key] = [request[4], request[5]]
       if (key === RC5_POWER_ON || key === RC5_POWER_OFF) {
@@ -119,7 +126,9 @@ export class FakeReceiver {
     }
     if (command === COMMAND_VOLUME) {
       if (!this.isOn || Date.now() < this.readyAt) {
-        return frame(ANSWER_INVALID_STATE)
+        const refusal = frame(ANSWER_INVALID_STATE)
+        this.isSilent ||= this.stallsAfterRefusal
+        return refusal
       }
       if (request[4] !== VOLUME_QUERY) {
         this.volume = request[4]

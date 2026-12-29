@@ -115,19 +115,18 @@ export declare class ConcertClient {
     /** Data of the last state frame per `command:zone`, to tell a change from a repeat. */
     private readonly lastStateFrames;
     /**
-     * True when the receiver accepted the latest dial that had a fair chance.
-     * See {@link isReceiverThere}.
+     * How long dials have gone unaccepted since the last accepted one, in ms.
+     * Infinite after a failed dial, and until the first accepted one. See
+     * {@link isReceiverThere}.
      */
-    private isLastDialAccepted;
+    private unacceptedDialMs;
     /** Aborts pending retry sleeps and in-flight requests on shutdown. */
     private readonly shutdown;
     private isClosed;
-    /** Consecutive query failures, used to open {@link queryBreakerOpenUntil}. */
-    private consecutiveQueryFailures;
-    /** Epoch ms until which queries fail fast instead of dialing an absent receiver. */
-    private queryBreakerOpenUntil;
-    /** How many times the breaker has opened without an intervening success. */
-    private queryBreakerOpenCount;
+    /** Pauses the scheduled polls. Only their own failures count. */
+    private pollBreaker;
+    /** Pauses the re-reads between polls. Every failure counts. */
+    private rereadBreaker;
     /** Newest write id per `kind:zone`. An intent whose id is older is stale. */
     private readonly latestWrite;
     /**
@@ -156,17 +155,10 @@ export declare class ConcertClient {
      * A preset asks this after it failed, because a zone in standby and a zone
      * that is still booting refuse a command in the same way. The receiver is
      * asked again rather than trusting the last poll, which may be older than
-     * someone's use of the remote.
-     *
-     * @param options.wasRefused - The receiver answered the preset with a
-     *   refusal. Only then may the last known state stand in for a reading that
-     *   gets no answer. Silence alone also fits a zone that was just turned on
-     *   with the remote.
+     * someone's use of the remote. No answer, or a refused power query, is not a
+     * reading: a zone in standby answers that query, and one that boots may not.
      */
-    isInStandby(zone?: number, options?: {
-        timeoutMs?: number;
-        wasRefused?: boolean;
-    }): Promise<boolean>;
+    isInStandby(zone?: number, options?: SetOptions): Promise<boolean>;
     /**
      * True when the receiver took a power-on so recently that it may be booting.
      *
@@ -179,9 +171,9 @@ export declare class ConcertClient {
      *
      * For a write that got no answer. A receiver that lost power leaves its
      * connection open but accepts no new one, and a write keeps enough time back
-     * to have one dialed. So the latest dial decides, and not whether a
-     * connection is open when the write gives up: another write may have dropped
-     * it a moment before.
+     * to have one dialed. So the dials decide, and not whether a connection is
+     * open when the write gives up: another write may have dropped it a moment
+     * before. Dials that were cut short add up, because each one asked again.
      */
     private isReceiverThere;
     /**
@@ -212,7 +204,8 @@ export declare class ConcertClient {
      * An absent receiver otherwise costs every accessory a full connect+retry
      * cycle on every poll tick, which can consume most of the poll interval.
      * Only queries consult the breaker — a HomeKit set is a deliberate user
-     * action and always gets to try.
+     * action and always gets to try. A re-read waits out both pauses, a
+     * scheduled poll only its own.
      */
     private assertQueryAllowed;
     /**
@@ -231,17 +224,19 @@ export declare class ConcertClient {
      * sweep issues a query per command type, so counting per query advanced the
      * backoff several steps at a time and pushed recovery minutes past the point
      * the receiver came back.
+     *
+     * Only a scheduled poll may pause the polls. Someone who keeps opening the
+     * Home app in an outage would otherwise use up the dials, and the polls that
+     * count toward the offline page would all find polling paused. The re-reads
+     * that person sets off get a pause of their own, so that they do not dial a
+     * receiver that says nothing over and over.
      */
     private noteUnreachable;
+    private countFailure;
     /**
      * Run a query, keeping the breaker state in sync. Only transport failures
      * count as unreachable. A ProtocolError means the receiver answered, so it
      * closes the breaker just as a success does.
-     *
-     * Only a scheduled poll may open the breaker or lengthen its pause. Someone
-     * who keeps opening the Home app in an outage would otherwise use up the
-     * dials, and the polls that count toward the offline page would all find
-     * polling paused.
      */
     private trackQuery;
     /**
@@ -268,6 +263,10 @@ export declare class ConcertClient {
      * A single dropped request never gets here: {@link writeRequest} resends it
      * on the same socket. Reaching this means the socket failed or stayed silent
      * for the whole request timeout, so it was dropped and this dials again.
+     *
+     * An attempt that {@link interruptQuery} cut short does not count. It had no
+     * fair try, and a few quick taps would otherwise use up every check of a
+     * power command that is being confirmed.
      */
     private withQueryRetry;
     /** Retry sleep that wakes early on shutdown and never holds the event loop open. */

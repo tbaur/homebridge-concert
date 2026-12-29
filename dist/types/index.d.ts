@@ -141,12 +141,14 @@ export interface AccessoryContext {
  * `poll` is the scheduled timer sweep: a failure there is real news. `post-set`
  * is every other re-read: after a write, when HomeKit reads a switch, and when
  * the receiver announces a change. The receiver is often still waking then, so
- * a failure proves nothing.
+ * a failure proves nothing, unless a scheduled poll joins that walk.
  */
 export type RefreshReason = 'poll' | 'post-set';
 /** Common surface for platform-polled accessory handlers. */
 export interface RefreshableAccessory {
     refresh(reason?: RefreshReason): Promise<void>;
+    /** Count a failure of the walk that just ended as one of a scheduled poll. */
+    countAsPoll(): void;
 }
 export {};
 //# sourceMappingURL=index.d.ts.map

@@ -139,8 +139,11 @@ export declare const POLL_FAILURE_REWARN_MS = 3600000;
  * `OPERATION_TIMED_OUT` to the controller and discarding whatever the handler
  * eventually returns. So a set has to answer well inside that window and finish
  * any longer work in the background.
+ *
+ * Kept just under the warning. It has to hold one resend on the open connection
+ * and then {@link RECONNECT_RESERVE_MS}.
  */
-export declare const HOMEKIT_WRITE_BUDGET_MS = 2500;
+export declare const HOMEKIT_WRITE_BUDGET_MS = 2800;
 /**
  * Part of a write's budget kept back to connect again when the open connection
  * stays silent.
@@ -148,25 +151,27 @@ export declare const HOMEKIT_WRITE_BUDGET_MS = 2500;
  * A receiver that lost power leaves the connection open, and its silence looks
  * the same as that of a receiver that is busy waking. A new connection tells
  * them apart: only a receiver that is there accepts one. A LAN connect takes
- * milliseconds, and the wait that remains still covers one resend
- * ({@link DEFAULT_REQUEST_RESEND_MS}).
+ * milliseconds, but one whose first packet is lost takes a second longer, which
+ * is when the system sends it again. The wait that remains still covers one
+ * resend ({@link DEFAULT_REQUEST_RESEND_MS}).
  */
-export declare const RECONNECT_RESERVE_MS = 1000;
+export declare const RECONNECT_RESERVE_MS = 1300;
 /**
- * Shortest dial that shows that the receiver is gone when nothing accepts it.
+ * How long dials must go unaccepted to show that the receiver is gone.
  *
  * A write can get its turn with only a moment left, and a dial cut off then
- * proves nothing. A LAN connect takes milliseconds. This has to stay below
- * {@link RECONNECT_RESERVE_MS}, which is what a write keeps back for its dial.
+ * proves nothing. Long enough for the system to send a lost first packet again,
+ * after a second. This has to stay below {@link RECONNECT_RESERVE_MS}, which is
+ * what a write keeps back for its dial.
  */
-export declare const MIN_DIAL_MS = 500;
+export declare const MIN_DIAL_MS = 1150;
 /**
  * Overall budget for a power set, including post-ack verification.
  *
  * Unbounded, the write plus two verification rounds can run for ~52s — long
  * past the point HAP stopped listening.
  */
-export declare const POWER_SET_TIMEOUT_MS = 2500;
+export declare const POWER_SET_TIMEOUT_MS = 2800;
 /**
  * How long a cached power reading may be trusted when a preset decides the zone
  * is in standby and reports Off without querying.

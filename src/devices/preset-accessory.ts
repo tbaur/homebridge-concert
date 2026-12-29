@@ -63,12 +63,8 @@ export abstract class PresetSwitchAccessory extends SwitchAccessory {
   /** Apply the preset, waiting out a cold wake. May run far longer than a write. */
   protected abstract applyPresetWhenReady(intent: WriteIntent): Promise<void>
 
-  /**
-   * Ask the receiver whether the zone is in standby with nothing waking it.
-   *
-   * @param wasRefused - The receiver refused the preset, rather than not answering it
-   */
-  protected abstract confirmStandby(timeoutMs: number, wasRefused: boolean): Promise<boolean>
+  /** Ask the receiver whether the zone is in standby with nothing waking it. */
+  protected abstract confirmStandby(timeoutMs: number): Promise<boolean>
 
   /**
    * Set On applies the preset; set Off leaves the receiver alone.
@@ -166,7 +162,7 @@ export abstract class PresetSwitchAccessory extends SwitchAccessory {
         throw error
       }
       const remainingMs = HOMEKIT_WRITE_BUDGET_MS - (Date.now() - startedAt)
-      if (await this.confirmStandby(remainingMs, error instanceof ProtocolError)) {
+      if (await this.confirmStandby(remainingMs)) {
         // Someone may have turned the zone off since the last poll, and then
         // every switch on it is out of date.
         this.platform.requestRefresh()
