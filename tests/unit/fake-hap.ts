@@ -37,6 +37,10 @@ export function createFakeSwitch(cachedValue = false) {
   }
 
   const onChar = {
+    /** The value HAP holds, as on a real Characteristic. */
+    get value(): boolean {
+      return state.value
+    },
     onGet: jest.fn().mockReturnThis(),
     onSet: jest.fn().mockReturnThis(),
     /**

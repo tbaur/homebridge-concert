@@ -14,6 +14,7 @@ import { resolveSourceDefinition, type SourceId } from '../api/protocol'
 import { PresetSwitchAccessory } from './preset-accessory'
 import type { StateObservation } from './switch-accessory'
 import type ConcertPlatform from '../platform'
+import type { RefreshReason } from '../types'
 
 /**
  * Exposes an input source as a HomeKit Switch:
@@ -65,12 +66,12 @@ export class SourcePresetAccessory extends PresetSwitchAccessory {
     await this.client.setSourceWhenReady(this.targetSource, this.zone, { intent })
   }
 
-  protected async confirmStandby(timeoutMs: number): Promise<boolean> {
-    return this.client.isInStandby(this.zone, { timeoutMs })
+  protected async confirmStandby(timeoutMs: number, wasRefused: boolean): Promise<boolean> {
+    return this.client.isInStandby(this.zone, { timeoutMs, wasRefused })
   }
 
-  protected async observeState(): Promise<StateObservation> {
-    const current = await this.client.getSource(this.zone)
+  protected async observeState(reason: RefreshReason): Promise<StateObservation> {
+    const current = await this.client.getSource(this.zone, reason)
     return {
       on: current === this.targetSource,
       detail: `source ${resolveSourceDefinition(current)?.label ?? current}`,

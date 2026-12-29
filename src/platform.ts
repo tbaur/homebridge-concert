@@ -727,7 +727,7 @@ export default class ConcertPlatform implements DynamicPlatformPlugin {
    */
   private async checkPower(zone: number): Promise<void> {
     try {
-      await this.client?.getPowerState(zone)
+      await this.client?.getPowerState(zone, this.refreshAllReason)
     } catch (error) {
       this.log.debug(`Zone ${zone} power check failed: ${describeError(error)}`)
     }

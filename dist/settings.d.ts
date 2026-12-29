@@ -153,6 +153,14 @@ export declare const HOMEKIT_WRITE_BUDGET_MS = 2500;
  */
 export declare const RECONNECT_RESERVE_MS = 1000;
 /**
+ * Shortest dial that shows that the receiver is gone when nothing accepts it.
+ *
+ * A write can get its turn with only a moment left, and a dial cut off then
+ * proves nothing. A LAN connect takes milliseconds. This has to stay below
+ * {@link RECONNECT_RESERVE_MS}, which is what a write keeps back for its dial.
+ */
+export declare const MIN_DIAL_MS = 500;
+/**
  * Overall budget for a power set, including post-ack verification.
  *
  * Unbounded, the write plus two verification rounds can run for ~52s — long

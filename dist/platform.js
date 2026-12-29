@@ -621,7 +621,7 @@ class ConcertPlatform {
      */
     async checkPower(zone) {
         try {
-            await this.client?.getPowerState(zone);
+            await this.client?.getPowerState(zone, this.refreshAllReason);
         }
         catch (error) {
             this.log.debug(`Zone ${zone} power check failed: ${(0, utils_1.describeError)(error)}`);

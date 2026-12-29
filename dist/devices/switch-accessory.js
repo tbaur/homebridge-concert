@@ -49,6 +49,11 @@ class SwitchAccessory {
     refreshInFlight;
     /** True after the first consecutive poll failure has been logged at warn. */
     pollFailureActive = false;
+    /**
+     * What HomeKit held before the first write that is not settled by a reading
+     * yet. It is all there is to go back to while no state has been read.
+     */
+    valueBeforeSet;
     constructor(platform, accessory) {
         this.platform = platform;
         this.accessory = accessory;
@@ -129,7 +134,7 @@ class SwitchAccessory {
     async runRefresh(reason) {
         const setGenerationAtStart = this.setGeneration;
         try {
-            const observation = await this.observeState();
+            const observation = await this.observeState(reason);
             if (this.isSupersededSince(setGenerationAtStart)) {
                 return;
             }
@@ -161,6 +166,7 @@ class SwitchAccessory {
     recordState(on) {
         this.isOn = on;
         this.hasObservedState = true;
+        this.valueBeforeSet = undefined;
         this.consecutivePollFailures = 0;
         // Clears the warn ratchet too. Resetting only the counter meant a recovery
         // silently ended a failure streak without saying so, and demoted the *next*
@@ -177,6 +183,7 @@ class SwitchAccessory {
      */
     async runTrackedSet(apply, onApplied) {
         const mySet = ++this.setGeneration;
+        this.valueBeforeSet ??= Boolean(this.switchService.getCharacteristic(this.platform.Characteristic.On).value);
         try {
             const applied = await apply();
             if (mySet !== this.setGeneration || !applied) {
@@ -213,7 +220,10 @@ class SwitchAccessory {
      *
      * {@link isOn} starts out false and keeps its value through an outage, so
      * pushing it without a reading would tell HomeKit about an Off that nobody
-     * saw, or an On from before the receiver went away.
+     * saw, or an On from before the receiver went away. An error alone is not
+     * enough either: HAP keeps the value and tells no controller, so every open
+     * Home app would go on showing the write as done. So the value from before
+     * the write goes out first, and reads then report No Response.
      *
      * Deferred to the next macrotask on purpose: HAP assigns the *written* value
      * to the characteristic after the set handler resolves, so anything pushed
@@ -227,6 +237,9 @@ class SwitchAccessory {
                 this.switchService.updateCharacteristic(On, this.isOn);
             }
             else {
+                if (this.valueBeforeSet !== undefined) {
+                    this.switchService.updateCharacteristic(On, this.valueBeforeSet);
+                }
                 this.switchService.updateCharacteristic(On, this.notObservedError());
             }
         });

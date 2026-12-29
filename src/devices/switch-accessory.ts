@@ -68,6 +68,11 @@ export abstract class SwitchAccessory implements RefreshableAccessory {
   private refreshInFlight?: Promise<void>
   /** True after the first consecutive poll failure has been logged at warn. */
   private pollFailureActive = false
+  /**
+   * What HomeKit held before the first write that is not settled by a reading
+   * yet. It is all there is to go back to while no state has been read.
+   */
+  private valueBeforeSet?: boolean
 
   constructor(
     protected readonly platform: ConcertPlatform,
@@ -132,7 +137,7 @@ export abstract class SwitchAccessory implements RefreshableAccessory {
   }
 
   /** Read the receiver state this switch reflects. */
-  protected abstract observeState(): Promise<StateObservation>
+  protected abstract observeState(reason: RefreshReason): Promise<StateObservation>
 
   /** Handle a HomeKit write. Semantics differ between power and presets. */
   protected abstract handleSetOn(value: CharacteristicValue): Promise<void>
@@ -174,7 +179,7 @@ export abstract class SwitchAccessory implements RefreshableAccessory {
   private async runRefresh(reason: RefreshReason): Promise<void> {
     const setGenerationAtStart = this.setGeneration
     try {
-      const observation = await this.observeState()
+      const observation = await this.observeState(reason)
       if (this.isSupersededSince(setGenerationAtStart)) {
         return
       }
@@ -209,6 +214,7 @@ export abstract class SwitchAccessory implements RefreshableAccessory {
   protected recordState(on: boolean): void {
     this.isOn = on
     this.hasObservedState = true
+    this.valueBeforeSet = undefined
     this.consecutivePollFailures = 0
     // Clears the warn ratchet too. Resetting only the counter meant a recovery
     // silently ended a failure streak without saying so, and demoted the *next*
@@ -229,6 +235,9 @@ export abstract class SwitchAccessory implements RefreshableAccessory {
     onApplied: () => void,
   ): Promise<void> {
     const mySet = ++this.setGeneration
+    this.valueBeforeSet ??= Boolean(
+      this.switchService.getCharacteristic(this.platform.Characteristic.On).value,
+    )
     try {
       const applied = await apply()
       if (mySet !== this.setGeneration || !applied) {
@@ -265,7 +274,10 @@ export abstract class SwitchAccessory implements RefreshableAccessory {
    *
    * {@link isOn} starts out false and keeps its value through an outage, so
    * pushing it without a reading would tell HomeKit about an Off that nobody
-   * saw, or an On from before the receiver went away.
+   * saw, or an On from before the receiver went away. An error alone is not
+   * enough either: HAP keeps the value and tells no controller, so every open
+   * Home app would go on showing the write as done. So the value from before
+   * the write goes out first, and reads then report No Response.
    *
    * Deferred to the next macrotask on purpose: HAP assigns the *written* value
    * to the characteristic after the set handler resolves, so anything pushed
@@ -278,6 +290,9 @@ export abstract class SwitchAccessory implements RefreshableAccessory {
       if (this.hasObservedState) {
         this.switchService.updateCharacteristic(On, this.isOn)
       } else {
+        if (this.valueBeforeSet !== undefined) {
+          this.switchService.updateCharacteristic(On, this.valueBeforeSet)
+        }
         this.switchService.updateCharacteristic(On, this.notObservedError())
       }
     })

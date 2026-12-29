@@ -43,17 +43,25 @@ export class FakeReceiver {
   isSilent = false
   /** False for a receiver that applies a power command without echoing it. */
   echoesPower = true
+  /** True while it refuses power commands, as a booting zone may. */
+  refusesPower = false
+  /** How long it takes to accept a connection. Needs fake timers when not zero. */
+  acceptMs = 0
   /** Epoch ms from which a powered zone accepts volume commands. */
   readyAt = 0
   /** Volume levels that reached the receiver and were applied, in order. */
   readonly appliedVolumes: number[] = []
   private socket?: EventEmitter
+  /** Counts restarts. A connection from before the last one leads nowhere. */
+  private boots = 0
 
   readonly createConnection = (() => {
+    const boot = this.boots
     const socket = Object.assign(new EventEmitter(), {
       write: (data: Buffer, callback?: (error?: Error | null) => void) => {
         callback?.(null)
-        const reply = this.isReachable ? this.handle(data) : undefined
+        const isAlive = this.isReachable && boot === this.boots
+        const reply = isAlive ? this.handle(data) : undefined
         if (reply !== undefined) {
           deliver(() => socket.emit('data', reply))
         }
@@ -62,11 +70,18 @@ export class FakeReceiver {
       destroy: () => undefined,
     })
     this.socket = socket
-    if (this.isReachable) {
+    if (this.isReachable && this.acceptMs > 0) {
+      setTimeout(() => socket.emit('connect'), this.acceptMs)
+    } else if (this.isReachable) {
       deliver(() => socket.emit('connect'))
     }
     return socket as unknown as net.Socket
   }) as unknown as typeof net.createConnection
+
+  /** Restart without closing the open connection, which stays silent from now on. */
+  reboot(): void {
+    this.boots += 1
+  }
 
   /** Send a frame that nobody asked for, as after someone uses the remote. */
   announce(command: number, data: number, answer: number = ANSWER_OK): void {
@@ -83,6 +98,9 @@ export class FakeReceiver {
     if (command === COMMAND_RC5) {
       const [system, key] = [request[4], request[5]]
       if (key === RC5_POWER_ON || key === RC5_POWER_OFF) {
+        if (this.refusesPower) {
+          return frame(ANSWER_INVALID_STATE)
+        }
         this.isOn = key === RC5_POWER_ON
         return this.echoesPower ? frame(ANSWER_OK, system, key) : undefined
       }

@@ -43,11 +43,11 @@ class VolumePresetAccessory extends preset_accessory_1.PresetSwitchAccessory {
         // Retries politely while the XR finishes waking so Shortcuts need no Wait.
         await this.client.setVolumeWhenReady(this.targetVolume, this.zone, { intent });
     }
-    async confirmStandby(timeoutMs) {
-        return this.client.isInStandby(this.zone, { timeoutMs });
+    async confirmStandby(timeoutMs, wasRefused) {
+        return this.client.isInStandby(this.zone, { timeoutMs, wasRefused });
     }
-    async observeState() {
-        const level = await this.client.getVolume(this.zone);
+    async observeState(reason) {
+        const level = await this.client.getVolume(this.zone, reason);
         return { on: level === this.targetVolume, detail: `level ${level}` };
     }
     isZoneInStandby() {

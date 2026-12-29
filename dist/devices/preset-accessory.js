@@ -36,9 +36,10 @@ class PresetSwitchAccessory extends switch_accessory_1.SwitchAccessory {
         const on = Boolean(value);
         if (!on) {
             this.takeBackPendingOn();
-            this.assertObserved();
-            // Off carries no other instruction; put the characteristic back where it was.
+            // Off carries no other instruction; put the characteristic back where it
+            // was. Also when the Off is refused: HomeKit may hold an On just taken back.
             this.restoreCharacteristic();
+            this.assertObserved();
             // Then read the receiver again. A tap on a switch that still reads On
             // after the remote chose something else arrives here as Off, and the tile
             // has to be right before the user can tap it On.
@@ -110,7 +111,8 @@ class PresetSwitchAccessory extends switch_accessory_1.SwitchAccessory {
             if (!(0, api_1.isReceiverWaking)(error)) {
                 throw error;
             }
-            if (await this.confirmStandby(settings_1.HOMEKIT_WRITE_BUDGET_MS - (Date.now() - startedAt))) {
+            const remainingMs = settings_1.HOMEKIT_WRITE_BUDGET_MS - (Date.now() - startedAt);
+            if (await this.confirmStandby(remainingMs, error instanceof errors_1.ProtocolError)) {
                 // Someone may have turned the zone off since the last poll, and then
                 // every switch on it is out of date.
                 this.platform.requestRefresh();

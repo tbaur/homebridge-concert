@@ -12,14 +12,15 @@ exports.ProtocolError = exports.SupersededError = exports.ClientClosedError = ex
 /** TCP connect / write / timeout failure talking to the receiver. */
 class ConnectionError extends Error {
     /**
-     * True when the query breaker refused this attempt before dialing.
-     * The receiver was not contacted, so the attempt is not a new failure.
+     * True when the plugin itself held this query back or cut it short: the query
+     * breaker refused it before dialing, or it made room for a HomeKit write. It
+     * says nothing about the receiver, so it is not a new failure.
      */
     paused;
     /**
-     * True when the receiver is known to be there: it had accepted the connection
-     * but did not answer, or it took a power-on moments ago. False when nothing
-     * shows that it is there.
+     * True when the receiver is known to be there: it accepted a connection but
+     * did not answer, or it took a power-on moments ago. False when nothing shows
+     * that it is there.
      */
     reached;
     constructor(message, options) {

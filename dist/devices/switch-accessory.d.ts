@@ -53,6 +53,11 @@ export declare abstract class SwitchAccessory implements RefreshableAccessory {
     private refreshInFlight?;
     /** True after the first consecutive poll failure has been logged at warn. */
     private pollFailureActive;
+    /**
+     * What HomeKit held before the first write that is not settled by a reading
+     * yet. It is all there is to go back to while no state has been read.
+     */
+    private valueBeforeSet?;
     constructor(platform: ConcertPlatform, accessory: PlatformAccessory);
     /** Name shown in HomeKit and used to prefix this accessory's log lines. */
     protected get displayName(): string;
@@ -61,7 +66,7 @@ export declare abstract class SwitchAccessory implements RefreshableAccessory {
     /** Word used when reporting the Off state. */
     protected get offLabel(): string;
     /** Read the receiver state this switch reflects. */
-    protected abstract observeState(): Promise<StateObservation>;
+    protected abstract observeState(reason: RefreshReason): Promise<StateObservation>;
     /** Handle a HomeKit write. Semantics differ between power and presets. */
     protected abstract handleSetOn(value: CharacteristicValue): Promise<void>;
     /** True when this tick should not query the receiver at all. */
@@ -98,7 +103,10 @@ export declare abstract class SwitchAccessory implements RefreshableAccessory {
      *
      * {@link isOn} starts out false and keeps its value through an outage, so
      * pushing it without a reading would tell HomeKit about an Off that nobody
-     * saw, or an On from before the receiver went away.
+     * saw, or an On from before the receiver went away. An error alone is not
+     * enough either: HAP keeps the value and tells no controller, so every open
+     * Home app would go on showing the write as done. So the value from before
+     * the write goes out first, and reads then report No Response.
      *
      * Deferred to the next macrotask on purpose: HAP assigns the *written* value
      * to the characteristic after the set handler resolves, so anything pushed

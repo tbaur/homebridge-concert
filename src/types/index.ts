@@ -147,8 +147,9 @@ export interface AccessoryContext {
  * Why a refresh is happening.
  *
  * `poll` is the scheduled timer sweep: a failure there is real news. `post-set`
- * is the opportunistic re-read straight after a successful write, where the
- * receiver is routinely still waking and a failure proves nothing.
+ * is every other re-read: after a write, when HomeKit reads a switch, and when
+ * the receiver announces a change. The receiver is often still waking then, so
+ * a failure proves nothing.
  */
 export type RefreshReason = 'poll' | 'post-set'
 

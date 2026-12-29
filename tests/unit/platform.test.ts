@@ -5,6 +5,9 @@
  * See LICENSE file for full license text
  */
 
+import { EventEmitter } from 'node:events'
+import net from 'node:net'
+
 import type { API, Logging, PlatformAccessory } from 'homebridge'
 
 import { ConcertClient } from '../../src/api/client'
@@ -12,7 +15,12 @@ import type { ExchangeResult } from '../../src/api/client'
 import { ConcertSignals } from '../../src/concert-signals'
 import { PagerDutySignals } from '../../src/pagerduty-signals'
 import ConcertPlatform from '../../src/platform'
-import { ANNOUNCED_SETTLE_MS, READ_REFRESH_GAP_MS } from '../../src/settings'
+import {
+  ANNOUNCED_SETTLE_MS,
+  DEFAULT_REFRESH_RATE_SEC,
+  READ_REFRESH_GAP_MS,
+  UNREACHABLE_POLLS_BEFORE_PAGE,
+} from '../../src/settings'
 import type { ConcertPlatformConfig } from '../../src/types'
 import { createFakeSwitch } from './fake-hap'
 
@@ -878,8 +886,8 @@ describe('ConcertPlatform', () => {
 
     // Zone 1 through its switch, zone 2 through the check. Without the check a
     // zone 2 preset cannot tell standby from a failed query.
-    expect(ConcertClient.prototype.getPowerState).toHaveBeenCalledWith(1)
-    expect(ConcertClient.prototype.getPowerState).toHaveBeenCalledWith(2)
+    expect(ConcertClient.prototype.getPowerState).toHaveBeenCalledWith(1, 'poll')
+    expect(ConcertClient.prototype.getPowerState).toHaveBeenCalledWith(2, 'poll')
     api.emit('shutdown')
   })
 
@@ -896,7 +904,7 @@ describe('ConcertPlatform', () => {
     await settleRefresh()
 
     expect(ConcertClient.prototype.getPowerState).toHaveBeenCalledTimes(1)
-    expect(ConcertClient.prototype.getPowerState).toHaveBeenCalledWith(1)
+    expect(ConcertClient.prototype.getPowerState).toHaveBeenCalledWith(1, 'poll')
     api.emit('shutdown')
   })
 
@@ -1083,5 +1091,47 @@ describe('ConcertPlatform', () => {
       await jest.advanceTimersByTimeAsync(ANNOUNCED_SETTLE_MS + READ_REFRESH_GAP_MS)
       expect(reads).toHaveBeenCalledTimes(before)
     })
+  })
+})
+
+describe('ConcertPlatform in an outage', () => {
+  afterEach(() => {
+    jest.useRealTimers()
+  })
+
+  it('pages after the same number of polls, however often HomeKit reads a switch', async () => {
+    jest.useFakeTimers({ now: 0 })
+    jest.spyOn(net, 'createConnection').mockImplementation((() => {
+      const socket = Object.assign(new EventEmitter(), { write: () => true, destroy: () => undefined })
+      void Promise.resolve().then(() => socket.emit(
+        'error',
+        Object.assign(new Error('connect EHOSTUNREACH'), { code: 'EHOSTUNREACH' }),
+      ))
+      return socket
+    }) as unknown as typeof net.createConnection)
+    const write = jest.spyOn(PagerDutySignals.prototype, 'write').mockImplementation(() => undefined)
+    jest.spyOn(PagerDutySignals.prototype, 'close').mockImplementation(() => undefined)
+    const api = Object.assign(createMockApi(), { user: { storagePath: () => 'hb-storage' } })
+    const platform = new ConcertPlatform(
+      createLog(),
+      validConfig({ options: { pagerdutySignals: true } }),
+      api,
+    )
+    api.emit('didFinishLaunching')
+
+    // The first poll runs at launch. Reads fall between the polls.
+    const readEveryMs = 60_000
+    const pagesAtMs = (UNREACHABLE_POLLS_BEFORE_PAGE - 1) * DEFAULT_REFRESH_RATE_SEC * 1_000
+    for (let elapsed = 0; elapsed < pagesAtMs; elapsed += 1_000) {
+      if (elapsed % readEveryMs === readEveryMs / 2) {
+        platform.refreshOnRead()
+      }
+      await jest.advanceTimersByTimeAsync(1_000)
+    }
+    expect(write).not.toHaveBeenCalled()
+
+    await jest.advanceTimersByTimeAsync(5_000)
+    expect(write).toHaveBeenCalledWith('receiver-offline', expect.objectContaining({ active: true }))
+    api.emit('shutdown')
   })
 })

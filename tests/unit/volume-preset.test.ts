@@ -10,7 +10,7 @@ import type net from 'node:net'
 
 import type { PlatformAccessory } from 'homebridge'
 
-import { ConcertClient as RealConcertClient } from '../../src/api/client'
+import { ConcertClient as RealConcertClient, isReceiverWaking } from '../../src/api/client'
 import { ANSWER_INVALID_STATE } from '../../src/api/protocol'
 import { VolumePresetAccessory } from '../../src/devices/volume-preset'
 import { ClientClosedError, ConnectionError, ProtocolError, SupersededError } from '../../src/errors'
@@ -513,9 +513,9 @@ describe('VolumePresetAccessory', () => {
     expect(platform.log.error).toHaveBeenCalledWith(
       'XR-8S Volume: SET 57 did not complete: gave up after 60s',
     )
-    // The switch was never read, so there is no real value to put back. An Off
-    // here would be a state that nobody saw.
-    expect(state.events).toEqual([true])
+    // The switch was never read, so every phone gets the value from before the
+    // tap, and a read says No Response.
+    expect(state.events).toEqual([true, false])
     expect(state.status).toBe(HAPStatus.SERVICE_COMMUNICATION_FAILURE)
     expect(() => onChar.read()).toThrow(FakeHapStatusError)
   })
@@ -667,8 +667,9 @@ describe('VolumePresetAccessory', () => {
     expect(state.volume).toBe(60)
     expect(state.applied).toEqual([60])
     // The replaced preset quietly takes its On back instead of reporting a
-    // failure. It was never read, so what is left is No Response, not an Off.
+    // failure. It was never read, so a read says No Response.
     expect(movie.platform.log.error).not.toHaveBeenCalled()
+    expect(movie.state.events).toEqual([true, false])
     expect(movie.state.status).toBe(HAPStatus.SERVICE_COMMUNICATION_FAILURE)
     expect(() => movie.onChar.read()).toThrow(FakeHapStatusError)
     client.close()
@@ -820,7 +821,7 @@ describe('VolumePresetAccessory', () => {
       receiver.isSilent = true
       const poll = client.getPowerState(1).catch(() => undefined)
 
-      // Never sent within the write, but the receiver took a power-on moments ago.
+      // The poll makes room for it, but the booting receiver does not answer it either.
       const write = preset.onChar.write(true)
       await advanceInSteps(3_000)
       await expect(write).resolves.toBeUndefined()
@@ -828,7 +829,74 @@ describe('VolumePresetAccessory', () => {
       receiver.isSilent = false
       await advanceInSteps(20_000)
       await poll
+      expect(receiver.volume).toBe(57)
+      expect(preset.state.value).toBe(true)
+      expect(preset.platform.log.error).not.toHaveBeenCalled()
+      client.close()
+    })
+
+    it('applies a scene that is run again while the receiver boots', async () => {
+      const receiver = new FakeReceiver()
+      const { client, presets: [preset] } = await createPresets(receiver, 57)
+      await client.setPower(true, 1)
+      receiver.isSilent = true
+      const poll = client.getPowerState(1).catch(() => undefined)
+      await advanceInSteps(1_000)
+
+      const power = client.setPower(true, 1, {
+        timeoutMs: HOMEKIT_WRITE_BUDGET_MS,
+        intent: client.beginWrite('power', 1),
+      }).catch((error: unknown) => error)
+      const write = preset.onChar.write(true)
+      await advanceInSteps(HOMEKIT_WRITE_BUDGET_MS)
+      await expect(write).resolves.toBeUndefined()
+      expect(isReceiverWaking(await power)).toBe(true)
+
+      receiver.isSilent = false
+      await advanceInSteps(20_000)
+      await poll
+      expect(receiver.volume).toBe(57)
+      expect(preset.state.value).toBe(true)
+      client.close()
+    })
+
+    it('applies a preset at once when a query still waits on a connection from before a restart', async () => {
+      const receiver = new FakeReceiver()
+      receiver.isOn = true
+      const { client, presets: [preset] } = await createPresets(receiver, 57)
+      receiver.reboot()
+      // Opening the Home app reads the switches, which starts a query.
+      const query = client.getPowerState(1)
+      await advanceInSteps(500)
+
+      const write = preset.onChar.write(true)
+      await advanceInSteps(HOMEKIT_WRITE_BUDGET_MS)
+      await expect(write).resolves.toBeUndefined()
       expect(receiver.appliedVolumes).toEqual([57])
+      expect(preset.platform.log.info).toHaveBeenCalledWith('XR-8S Volume: SET 57')
+      // The query only made room. It is asked again afterwards.
+      await expect(query).resolves.toBe(true)
+      client.close()
+    })
+
+    it('keeps trying when the zone was just turned on with the remote', async () => {
+      const receiver = new FakeReceiver()
+      const { client, presets: [preset] } = await createPresets(receiver, 57)
+      // The last poll says standby. The zone boots now, and answers nothing yet.
+      expect(client.getLastPowerState(1)).toBe(false)
+      receiver.isOn = true
+      receiver.isSilent = true
+      receiver.readyAt = 12_000
+
+      const write = preset.onChar.write(true)
+      await advanceInSteps(HOMEKIT_WRITE_BUDGET_MS)
+      await expect(write).resolves.toBeUndefined()
+
+      await advanceInSteps(8_000)
+      receiver.isSilent = false
+      await advanceInSteps(10_000)
+      expect(receiver.appliedVolumes).toEqual([57])
+      expect(preset.state.value).toBe(true)
       expect(preset.platform.log.error).not.toHaveBeenCalled()
       client.close()
     })
@@ -966,6 +1034,22 @@ describe('VolumePresetAccessory', () => {
     await expect(onChar.write(false)).rejects.toBeInstanceOf(FakeHapStatusError)
     await flushDeferredUpdates()
     expect(state.events).toEqual([])
+    expect(() => onChar.read()).toThrow(FakeHapStatusError)
+  })
+
+  it('takes a pending On back on every phone when Off is refused because nothing was read', async () => {
+    const { platform, accessory, onChar, state } = createPlatform()
+    const client = mockClient({
+      setVolume: jest.fn().mockRejectedValue(new ConnectionError('no reply', { reached: true })),
+      setVolumeWhenReady: jest.fn(() => new Promise<void>(() => undefined)),
+    })
+    new VolumePresetAccessory(platform, accessory, client)
+    await onChar.write(true)
+    expect(state.events).toEqual([true])
+
+    await expect(onChar.write(false)).rejects.toBeInstanceOf(FakeHapStatusError)
+    await flushDeferredUpdates()
+    expect(state.events).toEqual([true, false])
     expect(() => onChar.read()).toThrow(FakeHapStatusError)
   })
 

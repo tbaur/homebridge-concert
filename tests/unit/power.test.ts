@@ -291,12 +291,12 @@ describe('PowerAccessory', () => {
     expect(platform.log.error).toHaveBeenCalledWith(
       expect.stringContaining('XR-8S Power: ON did not complete'),
     )
-    // HomeKit was told the write succeeded, so that has to be taken back. This
-    // switch was never read, so there is no real value and it is No Response. An
-    // Off here would be a state that nobody saw.
+    // HomeKit was told the write succeeded, so that has to be taken back on
+    // every phone. This switch was never read, so what goes back is the value
+    // from before the tap, and a read says No Response.
     await advanceInSteps(50)
     expect(state.status).toBe(HAPStatus.SERVICE_COMMUNICATION_FAILURE)
-    expect(state.events).toEqual([true])
+    expect(state.events).toEqual([true, false])
     expect(() => onChar.read()).toThrow(FakeHapStatusError)
     client.close()
   })
@@ -361,7 +361,7 @@ describe('PowerAccessory', () => {
     const handler = new PowerAccessory(platform, accessory, client)
     await handler.refresh()
 
-    expect(client.getPowerState).toHaveBeenCalledWith(1)
+    expect(client.getPowerState).toHaveBeenCalledWith(1, 'poll')
     expect(switchService.updateCharacteristic).toHaveBeenCalledWith('On', true)
   })
 
@@ -791,6 +791,47 @@ describe('PowerAccessory', () => {
     expect(client.setPower).toHaveBeenCalledTimes(1)
     expect(state.value).toBe(false)
     expect(state.events).toEqual([])
+  })
+
+  it('takes a failed Off back too, to the On from before it', async () => {
+    // Homebridge restarted, and the receiver has not been read. The cache says On.
+    const { platform, accessory, onChar, state } = createPlatform(true)
+    const client = {
+      ...writeIntentStubs(),
+      setPower: jest.fn().mockRejectedValue(new ConnectionError('no reply', { reached: true })),
+      getPowerState: jest.fn(),
+    } as unknown as ConcertClient
+    new PowerAccessory(platform, accessory, client)
+
+    await onChar.write(false)
+    await flushDeferredUpdates()
+    expect(state.events).toEqual([false, true])
+    expect(() => onChar.read()).toThrow(FakeHapStatusError)
+  })
+
+  it('goes back to the value from before the first tap when it is tapped again meanwhile', async () => {
+    const { platform, accessory, onChar, state } = createPlatform()
+    const failures: ((error: Error) => void)[] = []
+    const client = {
+      ...writeIntentStubs(),
+      setPower: jest.fn((_on: boolean, _zone: number, { timeoutMs }: { timeoutMs: number }) => (
+        timeoutMs === POWER_CONFIRM_TIMEOUT_MS
+          ? new Promise<void>((_resolve, reject) => {
+            failures.push(reject)
+          })
+          : Promise.reject(new ConnectionError('no reply', { reached: true }))
+      )),
+      getPowerState: jest.fn(),
+    } as unknown as ConcertClient
+    new PowerAccessory(platform, accessory, client)
+
+    // The second tap finds the On of the first one, which nothing confirmed.
+    await onChar.write(true)
+    await onChar.write(true)
+    failures.forEach((fail) => fail(new ConnectionError('gave up')))
+    await flushDeferredUpdates()
+    await flushDeferredUpdates()
+    expect(state.events).toEqual([true, false])
   })
 
   it('does not report Off for a switch that was never read when a write fails', async () => {
