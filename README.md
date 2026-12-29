@@ -4,7 +4,7 @@
 [![npm version](https://img.shields.io/npm/v/homebridge-concert?style=flat-square)](https://www.npmjs.com/package/homebridge-concert)
 [![npm downloads](https://img.shields.io/npm/dt/homebridge-concert?label=downloads&style=flat-square)](https://www.npmjs.com/package/homebridge-concert)
 [![Node.js](https://img.shields.io/badge/node-22%20%7C%7C%2024%20%7C%7C%2026-green)](https://nodejs.org)
-[![verified-by-homebridge](https://img.shields.io/badge/homebridge-verified-blueviolet?color=%23491F59&style=flat)](https://github.com/homebridge/homebridge/wiki/Verified-Plugins)
+[![certified-by-homebridge](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/homebridge/plugins/latest/assets/badges/homebridge-concert.json&style=flat)](https://github.com/homebridge/plugins/wiki/Certified-by-Homebridge)
 [![Homebridge](https://img.shields.io/badge/homebridge-2.x-purple)](https://homebridge.io)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE)
 
@@ -14,15 +14,17 @@ Control your **AudioControl Concert XR** receiver (e.g. XR-8S) in Apple HomeKit 
 
 ### Device Support
 - **Power switch:** On powers the zone; Off puts it into standby
-- **Volume preset switch:** On when volume equals a configured step (0–99, the same number the receiver shows). Set On jumps to that step. Set Off does nothing
-- **Source preset switch:** On when the zone is on a configured input (for example CD). Set On selects it. Set Off does nothing
+- **Volume preset switch:** On when volume equals a configured step (0–99, the same number the receiver shows). Set On jumps to that step. Set Off leaves the level alone
+- **Source preset switch:** On when the zone is on a configured input (for example CD). Set On selects it. Set Off leaves the input alone
 - **As many switches as you need** on one receiver, each aimed at Zone 1 or Zone 2
 
 ### Reliability
 - **LAN control** on TCP port 50000
 - **Polling** (default every 90s) that backs off when the receiver is unreachable
+- **Catches the remote:** the switches are read again when you open the Home app, and when the receiver announces a change
 - **Wake retries** on volume and source, so a Shortcut does not need a fixed wait
-- **Last tap wins.** A newer write stops an older one of the same kind on that zone that is still retrying, so a scene fired during a cold boot cannot be undone by an earlier one
+- **Last tap wins.** A newer write stops an older one of the same kind on that zone that is still retrying, so a scene fired during a cold boot cannot be undone by an earlier one. Turning a volume or source switch Off stops its own On if that is still retrying
+- **Failed commands fail in HomeKit.** A switch reports an error when the receiver cannot be reached, or when a volume or source is set while the zone is in standby. It does not show a change that did not happen
 - **No Response** until the receiver has been read, and again after repeated poll failures
 - **Bad config keeps your switches.** A bad host or accessory list leaves them registered so rooms, scenes, and automations survive
 - **PagerDuty** *(optional, off by default):* page when the receiver has been unreachable for 3 polls in a row. Needs Node 22.13 or later. On an older Node 22 the plugin still runs and skips the page. See [PagerDuty](docs/README-DETAILED.md#pagerduty)

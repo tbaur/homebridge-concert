@@ -85,14 +85,20 @@ Duplicate identity (same type, zone, and volume or source) is rejected at startu
 | Switch | On means | Set On | Set Off |
 |--------|----------|--------|---------|
 | Power | The zone is powered | Power the zone on | Put the zone into standby |
-| Volume preset | Volume equals the configured step | Jump to that step | Nothing. The level on the receiver does not change. Off means "not at this step" |
-| Source preset | The zone is on the configured input | Select that input | Nothing. The input does not change. Off means "not on this input" |
+| Volume preset | Volume equals the configured step | Jump to that step | The level on the receiver does not change. An On that is still retrying stops. Off means "not at this step" |
+| Source preset | The zone is on the configured input | Select that input | The input does not change. An On that is still retrying stops. Off means "not on this input" |
 
-When you turn a volume or source switch On, HomeKit shows On immediately, and reads keep reporting On while the plugin tries for up to 60 seconds as the receiver wakes. A volume set counts as done when the receiver reports that level. A source set counts as done when the receiver acknowledges that input's command. Either way, the plugin then re-reads every switch, so a switch whose setting did not take turns Off again.
+When you turn a volume or source switch On while the receiver is waking, HomeKit shows On, and reads keep reporting On while the plugin tries for up to 60 seconds. If it still fails, the switch goes back to the last value read from the receiver. If nothing has been read yet, it goes back to what HomeKit showed before, and then reports No Response. A volume set counts as done when the receiver reports that level. A source set counts as done when the receiver acknowledges that input's command. Either way, the plugin then re-reads every switch, so a switch whose setting did not take turns Off again.
+
+A command that cannot work fails in HomeKit, and the switch keeps its real value. That happens when the receiver cannot be reached, for example because it has no power, and when you turn a volume or source switch On and the receiver says that the zone is in standby. Turn the power on first. While a switch reports No Response, turning a volume or source switch Off also fails, because the plugin does not know what to go back to.
+
+A power command that a connected receiver does not answer is confirmed in the background for up to 60 seconds. HomeKit shows the new power state meanwhile. If the receiver does not confirm it, the switch goes back in the same way. A receiver that is still booting may refuse a second power On. That counts as done when the zone is already on. If it refuses to say, the command is sent again every 2 seconds.
+
+Every volume or source On is sent, even when the switch already reads On. That reading comes from the last poll, and someone may have used the front panel or the remote since then.
 
 Turning one preset On re-reads the others, so two volume levels or two inputs are never both On.
 
-The last switch you turn On wins. If a volume or source switch is still retrying while the receiver wakes and you turn On another one of the same kind on the same zone, the earlier one stops. The same applies to the power switch: turning it Off while an earlier On is still being confirmed stops that On. Putting a zone into standby also stops any volume or input still retrying on that zone.
+The last switch you turn On wins. If a volume or source switch is still retrying while the receiver wakes and you turn On another one of the same kind on the same zone, the earlier one stops. The same applies to the power switch: turning it Off while an earlier On is still being confirmed stops that On. Putting a zone into standby also stops any volume or input still retrying on that zone. Turning a volume or source switch Off stops its own On if that is still retrying, and leaves the other switches alone.
 
 Accessory Information shows manufacturer AudioControl, the configured model, this plugin's version as the firmware revision, and a serial number generated once and stored in the Homebridge accessory cache. Clearing that cache issues new serial numbers.
 
@@ -120,15 +126,21 @@ A fatal config error leaves cached switches registered. They report No Response 
 
 `refreshRate` is how often the plugin reads the receiver. Power is read first. Presets of the same kind on the same zone share one request: all volume presets on Zone 1 share one volume read, and all source presets on Zone 1 share one source read. A poll that is still running when the next tick fires is not started twice.
 
+The plugin also reads the receiver between polls, so that a change made with the remote or the front panel does not wait up to 90 seconds:
+
+- **When HomeKit reads a switch,** as when you open the Home app. The app gets the last known state at once, and the switches are corrected a moment later. This happens at most once every 5 seconds. If you open the app sooner than that after the last reading, the switches are corrected as soon as the 5 seconds are over.
+- **When the receiver announces a change** on the open connection. The plugin waits until it has been quiet for half a second, because turning the volume knob announces every step. A receiver that announces nothing is still covered by the other two.
+- **When you turn a volume or source switch Off.** If the switch was out of date, because the remote had already chosen another input, it is corrected right away. Turn it On to select it again.
+
 Volume and source polls are skipped, and the presets report Off, while the zone was last seen in standby. A zone with presets but no power switch still gets its power read on every poll, so its presets know when it is in standby. That memory expires after 5 minutes, so a receiver that was unplugged in standby still reaches No Response instead of reporting Off forever.
 
-The receiver sometimes drops a request without replying. A request with no reply after 1 second is sent again on the same connection. If nothing answers for 5 seconds, the plugin opens a new connection and tries the query once more. Both are part of the same poll.
+The receiver sometimes drops a request without replying. A request with no reply after 1 second is sent again on the same connection. If nothing answers for 5 seconds, the plugin opens a new connection and tries the query once more. Both are part of the same poll. If you tap a switch while a query waits like that, the query gives way within 1.5 seconds, the command goes first, and the query is repeated after it.
 
-Until the first successful read, a switch reports No Response rather than a guessed value. One failed poll keeps the last known state. Three failed polls in a row report No Response again. The first failure in a streak is a warning. Later ones stay at debug for an hour, then warn again, so a receiver that is down for days does not fill the log and does not disappear from it.
+Until the first successful read, a switch reports No Response rather than a guessed value. One failed poll keeps the last known state. Three failed polls in a row report No Response again. A read that the Home app set off does not count, unless a poll came due while it was running. The first failure in a streak is a warning. Later ones stay at debug for an hour, then warn again, so a receiver that is down for days does not fill the log and does not disappear from it.
 
-After repeated connection failures, polling pauses instead of dialing an absent receiver every tick. The pause starts at 30 seconds and doubles, up to 10 minutes. A HomeKit set still tries. The pause ends when a query or a set gets any reply, including a rejected command.
+After repeated connection failures, polling pauses instead of dialing an absent receiver every tick. The pause starts at 30 seconds and doubles, up to 10 minutes. Only scheduled polls start or lengthen the pause. Opening the Home app during an outage does not, so it does not delay the PagerDuty page. The reads that it sets off get a pause of their own, on the same schedule, so that they do not open one connection after another to a receiver that says nothing. A HomeKit set still tries. Both pauses end when a query or a set gets any reply, including a rejected command.
 
-A volume or source On retries every 2 seconds for up to 60 seconds while the receiver returns "invalid command in current state", which is normal for the first 15–20 seconds of a cold boot. If it is still refusing after 30 seconds, the log says the receiver is not ready and that retries continue. A Shortcut can turn the switches On without a fixed Wait.
+A volume or source On retries every 2 seconds for up to 60 seconds while the receiver returns "invalid command in current state", which is normal for the first 15–20 seconds of a cold boot. If it is still refusing after 30 seconds, the log says the receiver is not ready and that retries continue. A Shortcut can turn the switches On without a fixed Wait. This applies for a minute after the power switch was turned On, unless the zone has come on and gone back to standby since, and whenever the receiver says that the zone is on. When it says the zone is in standby, the volume or source On fails at once. A receiver that is there but says nothing, or refuses that question too, for example because someone just turned it on with the remote, gets the full 60 seconds as well.
 
 Connect and response waits are 5 seconds each. A stalled receiver cannot hold the poll open past those limits.
 
@@ -202,6 +214,14 @@ A command the receiver rejected, which is not the same as unreachable:
 [Concert] XR-8S Volume: SET 57 did not complete: volume set rejected: 0x85 (invalid command in current state)
 ```
 
+A command that failed. HomeKit shows an error for it:
+
+```text
+[Concert] XR-8S Power: set failed: Timed out connecting to 198.51.100.50:50000 zone 1
+[Concert] XR-8S Power: set failed: 198.51.100.50:50000 stopped answering and did not accept a new connection (cause: Timed out connecting to 198.51.100.50:50000 zone 1)
+[Concert] XR-8S Volume: set failed: zone 1 is in standby; turn it on first (cause: volume set rejected: 0x85 (invalid command in current state))
+```
+
 Config that will not start:
 
 ```text
@@ -237,7 +257,7 @@ At startup the plugin logs one line, `homebridge-pagerduty support is enabled (r
 1. **Control** must be **IP**, not RS232.
 2. **Standby Mode** must be **IP and HDMI ON**, or the receiver will not answer while it is in standby.
 3. Confirm the host and port `50000` in the receiver's Network menu.
-4. Volume and source presets report Off while the zone is in standby. Power on first.
+4. Volume and source presets report Off while the zone is in standby, and turning one On fails with an error in the Home app. Power on first.
 5. Match `source` to the receiver's input type, for example `CD`, even when the front panel shows a different label. `DISPLAY` is Zone 1 only.
 6. Restart Homebridge after any config change, including a new switch.
 7. **No Response on every switch, with `Invalid configuration; plugin will not start until it is corrected.`** The log line above that one names the field. Fix it and restart. The switches stay in their rooms.

@@ -14,6 +14,10 @@
  * the whole request timeout, and the next command dials. Commands are
  * serialized so two requests are never in flight together.
  *
+ * A set that fails says whether the receiver was there (`reached` on
+ * {@link ConnectionError}), so a caller can tell a receiver that is still
+ * waking from one that is gone.
+ *
  * Every HomeKit write carries a {@link WriteIntent}. A newer write of the same
  * kind on the same zone makes the older one stale, and a stale write is never
  * sent again, so a background retry cannot land after the user's later choice.
@@ -23,7 +27,9 @@ var __importDefault = (this && this.__importDefault) || function (mod) {
 };
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.ConcertClient = void 0;
+exports.assertCurrent = assertCurrent;
 exports.isReceiverNotReadyError = isReceiverNotReadyError;
+exports.isReceiverWaking = isReceiverWaking;
 const node_net_1 = __importDefault(require("node:net"));
 const errors_1 = require("../errors");
 const settings_1 = require("../settings");
@@ -37,7 +43,11 @@ const SOURCE_SET_RESPONSE_COMMANDS = [protocol_1.COMMAND_RC5, protocol_1.COMMAND
 function deadlineFrom(options) {
     return options?.timeoutMs === undefined ? undefined : Date.now() + options.timeoutMs;
 }
-/** Stop a write that a newer one has replaced. */
+/**
+ * Stop a write that a newer one has replaced.
+ *
+ * @throws {SupersededError} when `intent` is no longer the newest write
+ */
 function assertCurrent(intent, label) {
     if (intent !== undefined && !intent.isCurrent()) {
         throw new errors_1.SupersededError(`${label} was replaced by a newer write`);
@@ -80,6 +90,7 @@ class ConcertClient {
     log;
     createConnection;
     onExchange;
+    onAnnounced;
     /** Coalesce concurrent volume queries for the same zone (poll fan-out). */
     volumeQueryInFlight = new Map();
     /** Coalesce concurrent source queries for the same zone (poll fan-out). */
@@ -90,15 +101,23 @@ class ConcertClient {
     inFlightAborts = new Set();
     /** Open control connection. Absent after a timeout, error, or peer close. */
     session;
+    /** The newest HomeKit power-on per zone. Absent once it failed or standby replaced it. */
+    powerOnByZone = new Map();
+    /** Data of the last state frame per `command:zone`, to tell a change from a repeat. */
+    lastStateFrames = new Map();
+    /**
+     * How long dials have gone unaccepted since the last accepted one, in ms.
+     * Infinite after a failed dial, and until the first accepted one. See
+     * {@link isReceiverThere}.
+     */
+    unacceptedDialMs = Infinity;
     /** Aborts pending retry sleeps and in-flight requests on shutdown. */
     shutdown = new AbortController();
     isClosed = false;
-    /** Consecutive query failures, used to open {@link queryBreakerOpenUntil}. */
-    consecutiveQueryFailures = 0;
-    /** Epoch ms until which queries fail fast instead of dialing an absent receiver. */
-    queryBreakerOpenUntil = 0;
-    /** How many times the breaker has opened without an intervening success. */
-    queryBreakerOpenCount = 0;
+    /** Pauses the scheduled polls. Only their own failures count. */
+    pollBreaker = closedBreaker();
+    /** Pauses the re-reads between polls. Every failure counts. */
+    rereadBreaker = closedBreaker();
     /** Newest write id per `kind:zone`. An intent whose id is older is stale. */
     latestWrite = new Map();
     /**
@@ -116,6 +135,7 @@ class ConcertClient {
         this.log = options.logger ?? {};
         this.createConnection = options.createConnection ?? node_net_1.default.createConnection;
         this.onExchange = options.onExchange;
+        this.onAnnounced = options.onAnnounced;
     }
     /**
      * @throws {RangeError} when an explicit zone is out of range. Silently
@@ -147,6 +167,67 @@ class ConcertClient {
     }
     rememberPowerState(zone, on) {
         this.lastPowerByZone.set(zone, { on, seenAt: Date.now() });
+    }
+    /** True when a HomeKit power-on is pending, or finished so recently that the zone may still be booting. */
+    isWaking(zone) {
+        const powerOn = this.powerOnByZone.get(zone);
+        return powerOn !== undefined && Date.now() - powerOn.startedAt < settings_1.WAKE_RETRY_TIMEOUT_MS;
+    }
+    /**
+     * True when the zone is in standby and no HomeKit power-on is waking it.
+     *
+     * A preset asks this after it failed, because a zone in standby and a zone
+     * that is still booting refuse a command in the same way. The receiver is
+     * asked again rather than trusting the last poll, which may be older than
+     * someone's use of the remote. No answer, or a refused power query, is not a
+     * reading: a zone in standby answers that query, and one that boots may not.
+     */
+    async isInStandby(zone, options) {
+        const resolvedZone = this.resolveZone(zone);
+        // Once the zone was seen on, the remote may have turned it off again.
+        const wasSeenOn = this.powerOnByZone.get(resolvedZone)?.wasSeenOn === true;
+        if (this.isWaking(resolvedZone) && !wasSeenOn) {
+            return false;
+        }
+        try {
+            const on = await this.readPowerState(resolvedZone, deadlineFrom(options));
+            // Checked again: a power-on may have arrived while the query was out.
+            return !on && !this.isWaking(resolvedZone);
+        }
+        catch (error) {
+            this.log.debug?.(`Zone ${resolvedZone} standby check failed: ${(0, errors_2.describeError)(error)}`);
+            return false;
+        }
+    }
+    /**
+     * True when the receiver took a power-on so recently that it may be booting.
+     *
+     * It is known to be there then, even while it answers nothing and a new
+     * connection needs more than one try. Once the zone has answered that it is
+     * on, silence means what it always does.
+     */
+    isBooting(zone) {
+        const powerOn = this.powerOnByZone.get(zone);
+        return powerOn?.confirmed === true && !powerOn.wasSeenOn && this.isWaking(zone);
+    }
+    /**
+     * True unless something shows that the receiver is gone.
+     *
+     * For a write that got no answer. A receiver that lost power leaves its
+     * connection open but accepts no new one, and a write keeps enough time back
+     * to have one dialed. So the dials decide, and not whether a connection is
+     * open when the write gives up: another write may have dropped it a moment
+     * before. Dials that were cut short add up, because each one asked again.
+     */
+    isReceiverThere(zone) {
+        const dialingMs = this.session === undefined ? 0 : unacceptedMs(this.session);
+        return this.isBooting(zone) || this.unacceptedDialMs + dialingMs < settings_1.MIN_DIAL_MS;
+    }
+    /** How much longer the dial in progress has to go unaccepted before it decides. */
+    undecidedDialMs() {
+        return this.session === undefined || this.session.connected
+            ? 0
+            : settings_1.MIN_DIAL_MS - this.unacceptedDialMs - unacceptedMs(this.session);
     }
     /**
      * Start a HomeKit write of `kind` on `zone`, making any earlier one stale.
@@ -207,14 +288,19 @@ class ConcertClient {
      * An absent receiver otherwise costs every accessory a full connect+retry
      * cycle on every poll tick, which can consume most of the poll interval.
      * Only queries consult the breaker — a HomeKit set is a deliberate user
-     * action and always gets to try.
+     * action and always gets to try. A re-read waits out both pauses, a
+     * scheduled poll only its own.
      */
-    assertQueryAllowed() {
-        const cooldownRemaining = this.queryBreakerOpenUntil - Date.now();
+    assertQueryAllowed(reason) {
+        const { pollBreaker, rereadBreaker } = this;
+        const breaker = reason === 'poll' || pollBreaker.openUntil > rereadBreaker.openUntil
+            ? pollBreaker
+            : rereadBreaker;
+        const cooldownRemaining = breaker.openUntil - Date.now();
         if (cooldownRemaining <= 0) {
             return;
         }
-        throw new errors_1.ConnectionError(`${this.host}:${this.port} unreachable for ${this.consecutiveQueryFailures} `
+        throw new errors_1.ConnectionError(`${this.host}:${this.port} unreachable for ${breaker.failures} `
             + `consecutive queries; pausing polls for ${Math.ceil(cooldownRemaining / 1000)}s`, { paused: true });
     }
     /**
@@ -235,15 +321,18 @@ class ConcertClient {
             this.onExchange('unreachable');
         }
     }
+    /** False once a query got no answer, or nothing accepted a dial, until the receiver is back. */
+    get isAnswering() {
+        return this.rereadBreaker.failures === 0 && this.unacceptedDialMs < settings_1.MIN_DIAL_MS;
+    }
     /** A completed exchange proves the receiver is reachable; reset the breaker. */
     noteReachable() {
-        if (this.consecutiveQueryFailures > 0) {
+        if (this.rereadBreaker.failures > 0) {
             this.log.debug?.(`${this.host}:${this.port} reachable again after `
-                + `${this.consecutiveQueryFailures} failed queries`);
+                + `${this.rereadBreaker.failures} failed queries`);
         }
-        this.consecutiveQueryFailures = 0;
-        this.queryBreakerOpenUntil = 0;
-        this.queryBreakerOpenCount = 0;
+        this.pollBreaker = closedBreaker();
+        this.rereadBreaker = closedBreaker();
     }
     /**
      * Count a transport failure and open the breaker once the threshold is hit.
@@ -252,27 +341,36 @@ class ConcertClient {
      * sweep issues a query per command type, so counting per query advanced the
      * backoff several steps at a time and pushed recovery minutes past the point
      * the receiver came back.
+     *
+     * Only a scheduled poll may pause the polls. Someone who keeps opening the
+     * Home app in an outage would otherwise use up the dials, and the polls that
+     * count toward the offline page would all find polling paused. The re-reads
+     * that person sets off get a pause of their own, so that they do not dial a
+     * receiver that says nothing over and over.
      */
-    noteUnreachable() {
-        this.consecutiveQueryFailures += 1;
-        if (this.consecutiveQueryFailures < settings_1.QUERY_BREAKER_FAILURE_THRESHOLD) {
+    noteUnreachable(reason) {
+        this.countFailure(this.rereadBreaker, 're-reads');
+        if (reason === 'poll') {
+            this.countFailure(this.pollBreaker, 'polls');
+        }
+    }
+    countFailure(breaker, paused) {
+        breaker.failures += 1;
+        if (breaker.failures < settings_1.QUERY_BREAKER_FAILURE_THRESHOLD || Date.now() < breaker.openUntil) {
             return;
         }
-        if (Date.now() < this.queryBreakerOpenUntil) {
-            return;
-        }
-        const cooldownMs = Math.min(settings_1.QUERY_BREAKER_BASE_COOLDOWN_MS * 2 ** this.queryBreakerOpenCount, settings_1.QUERY_BREAKER_MAX_COOLDOWN_MS);
-        this.queryBreakerOpenCount += 1;
-        this.queryBreakerOpenUntil = Date.now() + cooldownMs;
-        this.log.debug?.(`Pausing queries to ${this.host}:${this.port} for ${Math.round(cooldownMs / 1000)}s`);
+        const cooldownMs = Math.min(settings_1.QUERY_BREAKER_BASE_COOLDOWN_MS * 2 ** breaker.openCount, settings_1.QUERY_BREAKER_MAX_COOLDOWN_MS);
+        breaker.openCount += 1;
+        breaker.openUntil = Date.now() + cooldownMs;
+        this.log.debug?.(`Pausing ${paused} of ${this.host}:${this.port} for ${Math.round(cooldownMs / 1000)}s`);
     }
     /**
      * Run a query, keeping the breaker state in sync. Only transport failures
      * count as unreachable. A ProtocolError means the receiver answered, so it
      * closes the breaker just as a success does.
      */
-    async trackQuery(run) {
-        this.assertQueryAllowed();
+    async trackQuery(reason, run) {
+        this.assertQueryAllowed(reason);
         try {
             const result = await run();
             this.noteReachable();
@@ -282,8 +380,8 @@ class ConcertClient {
             if (error instanceof errors_1.ProtocolError) {
                 this.noteReachable();
             }
-            else if (error instanceof errors_1.ConnectionError) {
-                this.noteUnreachable();
+            else if (error instanceof errors_1.ConnectionError && !error.paused) {
+                this.noteUnreachable(reason);
             }
             throw error;
         }
@@ -301,7 +399,13 @@ class ConcertClient {
         this.sendQueue = turn.then(() => run.then(() => undefined, () => undefined));
         return run;
     }
-    /** Resolve when `turn` settles, or reject if `deadline` passes first. */
+    /**
+     * Resolve when `turn` settles, or reject if `deadline` passes first.
+     *
+     * A query that is still unanswered when only the reserve is left has to make
+     * room. HomeKit reads start queries, so one is often under way when a switch
+     * is tapped, and on a dead connection it would use up the whole write.
+     */
     waitForTurn(turn, deadline) {
         const remaining = remainingMs(deadline);
         if (remaining === undefined) {
@@ -309,12 +413,18 @@ class ConcertClient {
         }
         return new Promise((resolve, reject) => {
             let isAbandoned = false;
+            const reserveMs = reconnectReserve(deadline);
+            const interruptTimer = reserveMs > 0
+                ? setTimeout(() => this.interruptQuery(), remaining - reserveMs)
+                : undefined;
+            interruptTimer?.unref?.();
             const timer = setTimeout(() => {
                 isAbandoned = true;
                 reject(new errors_1.ConnectionError(`Timed out waiting for earlier commands to ${this.host}:${this.port} to finish`));
             }, Math.max(0, remaining));
             timer.unref?.();
             void turn.then(() => {
+                clearTimeout(interruptTimer);
                 clearTimeout(timer);
                 if (!isAbandoned) {
                     resolve();
@@ -322,12 +432,25 @@ class ConcertClient {
             });
         });
     }
+    /** Give up on the query in flight, if there is one, so that a write can go first. */
+    interruptQuery() {
+        const pending = this.session?.pending;
+        // Only a set has an acknowledgement to confirm.
+        if (pending === undefined || pending.confirms !== undefined) {
+            return;
+        }
+        this.rejectPending(pending, new errors_1.ConnectionError(`Query to ${pending.target} made room for a HomeKit write`, { paused: true }));
+    }
     /**
      * Retry a ConnectionError once, on a new connection.
      *
      * A single dropped request never gets here: {@link writeRequest} resends it
      * on the same socket. Reaching this means the socket failed or stayed silent
      * for the whole request timeout, so it was dropped and this dials again.
+     *
+     * An attempt that {@link interruptQuery} cut short does not count. It had no
+     * fair try, and a few quick taps would otherwise use up every check of a
+     * power command that is being confirmed.
      */
     async withQueryRetry(operation, run, deadline) {
         const attempts = 1 + settings_1.STATE_QUERY_RETRIES;
@@ -338,6 +461,9 @@ class ConcertClient {
             }
             catch (error) {
                 lastError = error;
+                if (error instanceof errors_1.ConnectionError && error.paused) {
+                    attempt -= 1;
+                }
                 const isLastAttempt = attempt >= attempts;
                 if (!(error instanceof errors_1.ConnectionError) || isLastAttempt || isExpired(deadline)) {
                     throw error;
@@ -359,9 +485,9 @@ class ConcertClient {
      * An unanswered request is resent on the same socket; a socket that stays
      * silent for the whole timeout is dropped and the query retried once.
      */
-    async getPowerState(zone) {
+    async getPowerState(zone, reason = 'poll') {
         const resolvedZone = this.resolveZone(zone);
-        return this.trackQuery(() => this.readPowerState(resolvedZone));
+        return this.trackQuery(reason, () => this.readPowerState(resolvedZone));
     }
     /**
      * Query power with one retry.
@@ -376,6 +502,14 @@ class ConcertClient {
             return (0, protocol_1.isPowerOn)(response.data);
         }, deadline), deadline);
         this.rememberPowerState(zone, on);
+        const powerOn = this.powerOnByZone.get(zone);
+        if (on && powerOn) {
+            powerOn.wasSeenOn = true;
+        }
+        else if (powerOn?.wasSeenOn === true) {
+            // Turned off with the remote since. Nothing is waking the zone now.
+            this.powerOnByZone.delete(zone);
+        }
         return on;
     }
     /** Power the zone on (discrete RC5 Power On). */
@@ -413,19 +547,49 @@ class ConcertClient {
         const resolvedZone = this.resolveZone(zone);
         const deadline = deadlineFrom(options);
         const intent = options?.intent;
-        return this.setWithVerify({
-            label: `Power ${on ? 'on' : 'standby'}`,
-            kind: 'power',
-            zone: resolvedZone,
-            write: () => (on
-                ? this.powerOnUnlocked(resolvedZone, deadline, intent)
-                : this.powerStandbyUnlocked(resolvedZone, deadline, intent)),
-            read: () => this.readPowerState(resolvedZone, deadline),
-            expected: on,
-            poweredOn: on,
-            deadline,
-            intent,
-        });
+        // Recorded before the first await, so a preset written in the same scene
+        // knows the zone is waking even if its own command goes out first.
+        const earlier = this.powerOnByZone.get(resolvedZone);
+        const powerOn = on
+            ? { startedAt: Date.now(), confirmed: this.isBooting(resolvedZone), wasSeenOn: false }
+            : undefined;
+        if (powerOn) {
+            this.powerOnByZone.set(resolvedZone, powerOn);
+        }
+        else {
+            this.powerOnByZone.delete(resolvedZone);
+        }
+        try {
+            await this.setWithVerify({
+                label: `Power ${on ? 'on' : 'standby'}`,
+                kind: 'power',
+                zone: resolvedZone,
+                write: () => (on
+                    ? this.powerOnUnlocked(resolvedZone, deadline, intent)
+                    : this.powerStandbyUnlocked(resolvedZone, deadline, intent)),
+                read: () => this.readPowerState(resolvedZone, deadline),
+                expected: on,
+                poweredOn: on,
+                deadline,
+                intent,
+            });
+            if (powerOn) {
+                powerOn.confirmed = true;
+            }
+        }
+        catch (error) {
+            // A power-on that failed wakes nothing, but the zone may still be booting
+            // from an earlier one. A newer one keeps its own record.
+            if (powerOn && this.powerOnByZone.get(resolvedZone) === powerOn) {
+                if (earlier?.confirmed === true) {
+                    this.powerOnByZone.set(resolvedZone, earlier);
+                }
+                else {
+                    this.powerOnByZone.delete(resolvedZone);
+                }
+            }
+            throw error;
+        }
     }
     /**
      * Send a set, and confirm it by reading the state back if its ack is missing.
@@ -446,18 +610,52 @@ class ConcertClient {
             if (error instanceof errors_1.ProtocolError) {
                 // The receiver said no, but it answered, so it is reachable.
                 this.noteReachable();
-                throw error;
+                if (!(await this.isPowerSetAnyway(set, error))) {
+                    throw error;
+                }
             }
-            if (!(error instanceof errors_1.ConnectionError) || error instanceof errors_1.ClientClosedError) {
-                throw error;
+            else if (error instanceof errors_1.ConnectionError && !(error instanceof errors_1.ClientClosedError)) {
+                this.log.debug?.(`${set.label} ack missing (${error.message}); verifying`);
+                await this.verifyAfterMissingAck(set, error);
             }
-            this.log.debug?.(`${set.label} ack missing (${error.message}); verifying`);
-            if (!(await this.verifyAfterMissingAck(set))) {
+            else {
                 throw error;
             }
         }
         this.rememberPowerState(set.zone, set.poweredOn);
         this.noteReachable();
+    }
+    /**
+     * True when a power command was refused although the zone is as asked.
+     *
+     * A booting zone may refuse everything, also a second Power On from a scene
+     * that runs while it boots. The power state tells that from a real refusal.
+     * When that cannot be read either, the command is sent again every
+     * {@link WAKE_RETRY_INTERVAL_MS}, as a volume is, except within a HomeKit
+     * write. Only a refused command: one that met silence may have been taken,
+     * and sending it again later would undo someone's use of the remote.
+     *
+     * @throws {ConnectionError} when the power state cannot be read in time, so
+     *   the caller confirms it later instead of reporting a failure
+     */
+    async isPowerSetAnyway(set, refusal) {
+        if (set.kind !== 'power' || refusal.answerCode !== protocol_1.ANSWER_INVALID_STATE) {
+            return false;
+        }
+        try {
+            return await set.read() === set.expected;
+        }
+        catch (error) {
+            if (error instanceof errors_1.ClientClosedError) {
+                throw error;
+            }
+            if ((remainingMs(set.deadline) ?? 0) > settings_1.HOMEKIT_WRITE_BUDGET_MS) {
+                await this.sleep(settings_1.WAKE_RETRY_INTERVAL_MS);
+                await this.setWithVerify(set);
+                return true;
+            }
+            throw new errors_1.ConnectionError(`${set.label} was refused, and the power state could not be read`, { cause: error, reached: true });
+        }
     }
     /**
      * Query the absolute volume level (0–99) for the zone.
@@ -466,13 +664,13 @@ class ConcertClient {
      * tick with multiple volume-preset accessories does not open N sockets.
      * Retries once on ConnectionError (same as power query).
      */
-    async getVolume(zone) {
+    async getVolume(zone, reason = 'poll') {
         const resolvedZone = this.resolveZone(zone);
         const existing = this.volumeQueryInFlight.get(resolvedZone);
         if (existing) {
             return existing;
         }
-        const pending = this.trackQuery(() => this.readVolume(resolvedZone))
+        const pending = this.trackQuery(reason, () => this.readVolume(resolvedZone))
             .finally(() => {
             this.volumeQueryInFlight.delete(resolvedZone);
         });
@@ -564,13 +762,13 @@ class ConcertClient {
      * Concurrent callers for the same zone share one in-flight query.
      * Retries once on ConnectionError (same as power / volume query).
      */
-    async getSource(zone) {
+    async getSource(zone, reason = 'poll') {
         const resolvedZone = this.resolveZone(zone);
         const existing = this.sourceQueryInFlight.get(resolvedZone);
         if (existing) {
             return existing;
         }
-        const pending = this.trackQuery(() => this.readSource(resolvedZone))
+        const pending = this.trackQuery(reason, () => this.readSource(resolvedZone))
             .finally(() => {
             this.sourceQueryInFlight.delete(resolvedZone);
         });
@@ -651,30 +849,50 @@ class ConcertClient {
      * apply the change. Only re-checks pause. Each query re-acquires the TCP lock
      * on its own, so the pauses do not block other traffic.
      *
+     * @param missingAck - Why the set is unconfirmed. Thrown when no check
+     *   confirms it, with `reached` as it is known by then.
+     * @throws {ClientClosedError} when Homebridge shuts down mid-check
+     * @throws {ConnectionError} when the state never matched
      * @throws {SupersededError} when a newer write replaces this one mid-check
      */
-    async verifyAfterMissingAck(set) {
+    async verifyAfterMissingAck(set, missingAck) {
         const { label, deadline } = set;
+        let checkError;
         for (let attempt = 0; attempt < settings_1.SET_VERIFY_ATTEMPTS; attempt++) {
             if (attempt > 0 && !(await this.settleBeforeRecheck(deadline))) {
-                return false;
+                break;
             }
             if (isExpired(deadline) || this.shutdown.signal.aborted) {
-                return false;
+                break;
             }
             // Outside the try: a newer write is an answer, not a failed check.
             assertCurrent(set.intent, label);
             try {
                 if (await set.read() === set.expected) {
                     this.log.debug?.(`${label} verified after missing ack`);
-                    return true;
+                    return;
                 }
             }
             catch (verifyError) {
                 this.log.debug?.(`${label} verify attempt ${attempt + 1} failed: ${(0, errors_2.describeError)(verifyError)}`);
+                if (verifyError instanceof errors_1.ClientClosedError) {
+                    throw verifyError;
+                }
+                checkError = verifyError;
             }
         }
-        return false;
+        // A dial that got its turn late has not decided yet. HAP waits longer than that.
+        while (this.undecidedDialMs() > 0) {
+            await this.sleep(settings_1.DIAL_CHECK_MS);
+        }
+        this.assertNotClosed();
+        const isThere = this.isReceiverThere(set.zone);
+        if (isThere === missingAck.reached) {
+            throw missingAck;
+        }
+        throw isThere
+            ? new errors_1.ConnectionError(missingAck.message, { cause: missingAck.cause, reached: true })
+            : new errors_1.ConnectionError(`${this.host}:${this.port} stopped answering and did not accept a new connection`, { cause: checkError });
     }
     /** Pause before re-checking; false when the budget ran out or we are closing. */
     async settleBeforeRecheck(deadline) {
@@ -755,7 +973,7 @@ class ConcertClient {
     startExchange(pending, deadline) {
         const existing = this.usableSession();
         if (existing) {
-            this.armAndWrite(existing, pending, deadline);
+            this.armAndWrite(existing, pending, deadline, reconnectReserve(deadline));
             return;
         }
         this.dial(pending, deadline);
@@ -805,12 +1023,17 @@ class ConcertClient {
                 clearTimeout(pending.connectTimer);
                 pending.connectTimer = undefined;
             }
+            session.connected = true;
+            this.unacceptedDialMs = 0;
             this.armAndWrite(session, pending, deadline);
         };
         session.onConnect = onConnect;
+        // At least as long as a write keeps back for it, or it would not show
+        // whether the receiver is there.
+        const connectMs = Math.max(boundedTimeout(this.connectTimeoutMs, deadline), settings_1.RECONNECT_RESERVE_MS - this.unacceptedDialMs);
         pending.connectTimer = setTimeout(() => {
             this.rejectPending(pending, new errors_1.ConnectionError(`Timed out connecting to ${pending.target}`));
-        }, boundedTimeout(this.connectTimeoutMs, deadline));
+        }, connectMs);
         socket.on('connect', onConnect);
         socket.on('data', session.onData);
         socket.on('error', session.onError);
@@ -826,6 +1049,8 @@ class ConcertClient {
         const session = {
             socket,
             buffer: Buffer.alloc(0),
+            dialedAt: Date.now(),
+            connected: false,
             dropped: false,
             onData: () => undefined,
             onError: () => undefined,
@@ -846,8 +1071,13 @@ class ConcertClient {
         };
         return session;
     }
-    /** Arm the response timer and write. Stale bytes from earlier traffic are dropped. */
-    armAndWrite(session, pending, deadline) {
+    /**
+     * Arm the response timer and write. Stale bytes from earlier traffic are dropped.
+     *
+     * @param reserveMs - Part of the budget to leave unused, for what comes after
+     *   an unanswered request
+     */
+    armAndWrite(session, pending, deadline, reserveMs = 0) {
         if (pending.settled || session.dropped) {
             return;
         }
@@ -860,8 +1090,8 @@ class ConcertClient {
         // Recomputed here so connect + response together stay inside the budget.
         pending.requestTimer = setTimeout(() => {
             this.rejectPending(pending, new errors_1.ConnectionError(`Timed out waiting for a response from ${pending.target}`
-                + ` (sent ${pending.sends}x)${describePartialResponse(session.buffer)}`));
-        }, boundedTimeout(this.requestTimeoutMs, deadline));
+                + ` (sent ${pending.sends}x)${describePartialResponse(session.buffer)}`, { reached: true }));
+        }, boundedTimeout(this.requestTimeoutMs, deadline === undefined ? undefined : deadline - reserveMs));
         this.writeRequest(session, pending);
     }
     /**
@@ -894,7 +1124,7 @@ class ConcertClient {
             if (!writeError || pending.settled) {
                 return;
             }
-            this.rejectPending(pending, new errors_1.ConnectionError(`Failed to write to ${pending.target}: ${writeError.message}`, { cause: writeError }));
+            this.rejectPending(pending, new errors_1.ConnectionError(`Failed to write to ${pending.target}: ${writeError.message}`, { cause: writeError, reached: true }));
         });
     }
     /** Fold `chunk` into the session buffer and take the first frame that matches. */
@@ -935,12 +1165,14 @@ class ConcertClient {
         if (!pending?.armed || pending.settled) {
             this.log.debug?.(`Ignoring unsolicited frame cmd=0x${response.command.toString(16)} `
                 + `from ${this.host}:${this.port}`);
+            this.noteUnaskedState(response);
             return false;
         }
         if (response.zone !== pending.zone || !pending.accepted.includes(response.command)) {
             const expected = pending.accepted.map((cmd) => `0x${cmd.toString(16)}`).join('|');
             this.log.debug?.(`Ignoring unmatched frame zone=${response.zone} cmd=0x${response.command.toString(16)} `
                 + `(expected zone=${pending.zone} cmd=${expected})`);
+            this.noteUnaskedState(response);
             return false;
         }
         // An RC5 acknowledgement echoes the system and command bytes it answers.
@@ -962,8 +1194,32 @@ class ConcertClient {
                 + `${response.command.toString(16)} data=${(0, protocol_1.formatFrame)(response.data)}`);
             return false;
         }
+        this.rememberStateFrame(response);
         this.succeedPending(pending, response);
         return true;
+    }
+    /** Pass on that a state frame nobody asked for says something new. */
+    noteUnaskedState(response) {
+        if (this.rememberStateFrame(response)) {
+            // Any frame shows that it is there, so the read this asks for may dial.
+            this.noteReachable();
+            this.onAnnounced?.();
+        }
+    }
+    /**
+     * Remember what a state frame said.
+     *
+     * @returns true when it carries a state and differs from the last one for
+     *   that setting. A second answer to a request that was resent does not.
+     */
+    rememberStateFrame({ command, zone, answerCode, data }) {
+        if (answerCode !== protocol_1.ANSWER_OK || !STATE_COMMANDS.has(command)) {
+            return false;
+        }
+        const key = `${command}:${zone}`;
+        const isNew = this.lastStateFrames.get(key)?.equals(data) !== true;
+        this.lastStateFrames.set(key, Buffer.from(data));
+        return isNew;
     }
     /** Give up on a stream that will never parse. Drops the socket either way. */
     failOversized(session) {
@@ -1029,9 +1285,12 @@ class ConcertClient {
         }
     }
     handleSocketError(session, error) {
+        if (!session.connected) {
+            this.unacceptedDialMs = Infinity;
+        }
         const pending = session.pending;
         if (pending && !pending.settled) {
-            this.rejectPending(pending, new errors_1.ConnectionError(`Connection to ${pending.target} failed: ${error.message}`, { cause: error }));
+            this.rejectPending(pending, new errors_1.ConnectionError(`Connection to ${pending.target} failed: ${error.message}`, { cause: error, reached: session.connected }));
             return;
         }
         this.log.debug?.(`Control connection to ${this.host}:${this.port} failed: ${error.message}`);
@@ -1041,9 +1300,12 @@ class ConcertClient {
         if (session.dropped) {
             return;
         }
+        if (!session.connected) {
+            this.unacceptedDialMs = Infinity;
+        }
         const pending = session.pending;
         if (pending && !pending.settled) {
-            this.rejectPending(pending, new errors_1.ConnectionError(`Connection to ${pending.target} closed before a response arrived`));
+            this.rejectPending(pending, new errors_1.ConnectionError(`Connection to ${pending.target} closed before a response arrived`, { reached: session.connected }));
             return;
         }
         this.retireSession(session);
@@ -1061,6 +1323,7 @@ class ConcertClient {
             return;
         }
         session.dropped = true;
+        this.unacceptedDialMs += unacceptedMs(session);
         if (this.session === session) {
             this.session = undefined;
         }
@@ -1080,6 +1343,29 @@ class ConcertClient {
     }
 }
 exports.ConcertClient = ConcertClient;
+/**
+ * How much of a budget to keep back while waiting on a connection that was
+ * already open. See {@link RECONNECT_RESERVE_MS}.
+ *
+ * Nothing is kept back from a budget too small to share. That is a set that
+ * waited for the lock, so the connection was in use a moment ago.
+ */
+function reconnectReserve(deadline) {
+    const remaining = remainingMs(deadline);
+    return remaining !== undefined && remaining >= 2 * settings_1.RECONNECT_RESERVE_MS
+        ? settings_1.RECONNECT_RESERVE_MS
+        : 0;
+}
+/** How long a dial has gone unaccepted, in ms. Zero for an accepted connection. */
+function unacceptedMs(session) {
+    return session.connected ? 0 : Date.now() - session.dialedAt;
+}
+/** A query breaker that has counted nothing yet. */
+function closedBreaker() {
+    return { failures: 0, openUntil: 0, openCount: 0 };
+}
+/** Commands whose answer is the state of a setting. An RC5 echo only repeats a key. */
+const STATE_COMMANDS = new Set([protocol_1.COMMAND_POWER, protocol_1.COMMAND_VOLUME, protocol_1.COMMAND_SOURCE]);
 /** Bytes of an unparseable partial response to include in an error message. */
 const MAX_PARTIAL_RESPONSE_HINT_BYTES = 32;
 /**
@@ -1184,6 +1470,17 @@ function isReceiverNotReadyError(error) {
         return typeof code !== 'string' || !PERMANENT_CONNECT_CODES.has(code);
     }
     return error instanceof errors_1.ProtocolError && error.answerCode === protocol_1.ANSWER_INVALID_STATE;
+}
+/**
+ * True when a set failed but the receiver is there, so it may only be waking.
+ *
+ * This decides whether a HomeKit write may be answered before it is done. A
+ * receiver that never accepted a connection is not waking, and telling HomeKit
+ * the write worked would show a state that nothing is going to produce.
+ */
+function isReceiverWaking(error) {
+    return isReceiverNotReadyError(error)
+        && !(error instanceof errors_1.ConnectionError && !error.reached);
 }
 function coerceSourceDefinition(source) {
     if (typeof source === 'object' && source !== null && 'id' in source && 'queryCode' in source) {

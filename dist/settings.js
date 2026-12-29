@@ -8,7 +8,7 @@
  * @fileoverview Plugin-wide constants for AudioControl Concert IP control.
  */
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.UNKNOWN_PLUGIN_VERSION = exports.MAX_RESPONSE_BUFFER_BYTES = exports.DEFAULT_CONNECT_TIMEOUT_MS = exports.WAKE_NOT_READY_LOG_AFTER_MS = exports.POWER_CONFIRM_TIMEOUT_MS = exports.WAKE_RETRY_TIMEOUT_SEC = exports.WAKE_RETRY_TIMEOUT_MS = exports.WAKE_RETRY_INTERVAL_MS = exports.POWER_STATE_TTL_MS = exports.POWER_SET_TIMEOUT_MS = exports.HOMEKIT_WRITE_BUDGET_MS = exports.POLL_FAILURE_REWARN_MS = exports.UNREACHABLE_POLLS_BEFORE_PAGE = exports.POLL_FAILURES_BEFORE_UNKNOWN = exports.STATE_FRESHNESS_MS = exports.QUERY_BREAKER_MAX_COOLDOWN_MS = exports.QUERY_BREAKER_BASE_COOLDOWN_MS = exports.QUERY_BREAKER_FAILURE_THRESHOLD = exports.STATE_QUERY_RETRY_MS = exports.STATE_QUERY_RETRIES = exports.SET_VERIFY_ATTEMPTS = exports.SET_SETTLE_MS = exports.DEFAULT_REQUEST_RESEND_MS = exports.DEFAULT_REQUEST_TIMEOUT_MS = exports.MAX_ACCESSORY_TEXT_LENGTH = exports.MAX_HOSTNAME_LENGTH = exports.MAX_TCP_PORT = exports.MIN_TCP_PORT = exports.MAX_REFRESH_RATE_SEC = exports.MIN_REFRESH_RATE_SEC = exports.DEFAULT_REFRESH_RATE_SEC = exports.MAX_VOLUME = exports.MIN_VOLUME = exports.MANUFACTURER = exports.DEFAULT_MODEL = exports.DEFAULT_ZONE = exports.DEFAULT_CONTROL_PORT = exports.UUID_PREFIX = exports.PLATFORM_NAME = exports.PLUGIN_NAME = void 0;
+exports.UNKNOWN_PLUGIN_VERSION = exports.MAX_RESPONSE_BUFFER_BYTES = exports.DEFAULT_CONNECT_TIMEOUT_MS = exports.WAKE_NOT_READY_LOG_AFTER_MS = exports.POWER_CONFIRM_TIMEOUT_MS = exports.WAKE_RETRY_TIMEOUT_SEC = exports.WAKE_RETRY_TIMEOUT_MS = exports.WAKE_RETRY_INTERVAL_MS = exports.POWER_STATE_TTL_MS = exports.POWER_SET_TIMEOUT_MS = exports.DIAL_CHECK_MS = exports.MIN_DIAL_MS = exports.RECONNECT_RESERVE_MS = exports.HOMEKIT_WRITE_BUDGET_MS = exports.POLL_FAILURE_REWARN_MS = exports.UNREACHABLE_POLLS_BEFORE_PAGE = exports.POLL_FAILURES_BEFORE_UNKNOWN = exports.QUERY_BREAKER_MAX_COOLDOWN_MS = exports.QUERY_BREAKER_BASE_COOLDOWN_MS = exports.QUERY_BREAKER_FAILURE_THRESHOLD = exports.STATE_QUERY_RETRY_MS = exports.STATE_QUERY_RETRIES = exports.SET_VERIFY_ATTEMPTS = exports.SET_SETTLE_MS = exports.DEFAULT_REQUEST_RESEND_MS = exports.DEFAULT_REQUEST_TIMEOUT_MS = exports.MAX_ACCESSORY_TEXT_LENGTH = exports.MAX_HOSTNAME_LENGTH = exports.MAX_TCP_PORT = exports.MIN_TCP_PORT = exports.ANNOUNCED_SETTLE_MS = exports.READ_REFRESH_GAP_MS = exports.MAX_REFRESH_RATE_SEC = exports.MIN_REFRESH_RATE_SEC = exports.DEFAULT_REFRESH_RATE_SEC = exports.MAX_VOLUME = exports.MIN_VOLUME = exports.MANUFACTURER = exports.DEFAULT_MODEL = exports.DEFAULT_ZONE = exports.DEFAULT_CONTROL_PORT = exports.UUID_PREFIX = exports.PLATFORM_NAME = exports.PLUGIN_NAME = void 0;
 exports.readPluginVersion = readPluginVersion;
 const errors_1 = require("./utils/errors");
 /** Name used to register the plugin with Homebridge (must match package.json name). */
@@ -46,6 +46,19 @@ exports.MIN_REFRESH_RATE_SEC = 5;
  * below that leaves the clamp obviously safe.
  */
 exports.MAX_REFRESH_RATE_SEC = 86_400;
+/**
+ * Shortest time between two re-reads that HomeKit reads set off.
+ *
+ * Opening the Home app reads every switch at once, and a home hub reads them
+ * now and then, so one walk has to serve them all. Reads that come sooner share
+ * one more walk when this time is over.
+ */
+exports.READ_REFRESH_GAP_MS = 5_000;
+/**
+ * How long the receiver must be quiet after it announced a change before the
+ * switches are read again. Turning the volume knob announces every step.
+ */
+exports.ANNOUNCED_SETTLE_MS = 500;
 /** Lowest valid TCP port. */
 exports.MIN_TCP_PORT = 1;
 /** Highest valid TCP port. */
@@ -106,12 +119,6 @@ exports.QUERY_BREAKER_BASE_COOLDOWN_MS = 30_000;
 /** Ceiling for the query breaker cool-off. */
 exports.QUERY_BREAKER_MAX_COOLDOWN_MS = 600_000;
 /**
- * How long a polled reading may be trusted when deciding to skip a HomeKit
- * write because the zone already matches. Beyond this the receiver may have
- * been changed at the front panel, so the write is applied rather than dropped.
- */
-exports.STATE_FRESHNESS_MS = 5_000;
-/**
  * Consecutive poll failures before an accessory stops asserting its last known
  * value and reports HomeKit "No Response". Short streaks keep the old value so
  * a single timeout does not make the switch flicker.
@@ -138,8 +145,34 @@ exports.POLL_FAILURE_REWARN_MS = 3_600_000;
  * `OPERATION_TIMED_OUT` to the controller and discarding whatever the handler
  * eventually returns. So a set has to answer well inside that window and finish
  * any longer work in the background.
+ *
+ * Kept just under the warning. It has to hold one resend on the open connection
+ * and then {@link RECONNECT_RESERVE_MS}.
  */
-exports.HOMEKIT_WRITE_BUDGET_MS = 2_500;
+exports.HOMEKIT_WRITE_BUDGET_MS = 2_800;
+/**
+ * Part of a write's budget kept back to connect again when the open connection
+ * stays silent.
+ *
+ * A receiver that lost power leaves the connection open, and its silence looks
+ * the same as that of a receiver that is busy waking. A new connection tells
+ * them apart: only a receiver that is there accepts one. A LAN connect takes
+ * milliseconds, but one whose first packet is lost takes a second longer, which
+ * is when the system sends it again. The wait that remains still covers one
+ * resend ({@link DEFAULT_REQUEST_RESEND_MS}).
+ */
+exports.RECONNECT_RESERVE_MS = 1_300;
+/**
+ * How long dials must go unaccepted to show that the receiver is gone.
+ *
+ * A write can get its turn with only a moment left, and a dial cut off then
+ * proves nothing. Long enough for the system to send a lost first packet again,
+ * after a second. This has to stay below {@link RECONNECT_RESERVE_MS}, which is
+ * what a write keeps back for its dial.
+ */
+exports.MIN_DIAL_MS = 1_150;
+/** How often a write that is out of time looks whether the dial has decided. */
+exports.DIAL_CHECK_MS = 50;
 /**
  * Overall budget for a power set, including post-ack verification.
  *
@@ -156,7 +189,8 @@ exports.POWER_SET_TIMEOUT_MS = exports.HOMEKIT_WRITE_BUDGET_MS;
  */
 exports.POWER_STATE_TTL_MS = 5 * 60_000;
 /**
- * Wake-retry window shared by volume and source sets.
+ * Wake-retry window shared by volume and source sets, and how long after a
+ * power-on a zone still counts as waking.
  *
  * Cold boot often reports power On before volume or input changes are accepted
  * (`0x85` / timeouts), so a HomeKit write retries politely rather than failing.

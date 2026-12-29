@@ -13,7 +13,7 @@ const preset_accessory_1 = require("./preset-accessory");
 /**
  * Exposes a volume level as a HomeKit Switch:
  * On → current volume equals the target; set On → set that volume.
- * Set Off is a no-op (Off only means "not at this level").
+ * Set Off leaves the level alone (Off only means "not at this level").
  */
 class VolumePresetAccessory extends preset_accessory_1.PresetSwitchAccessory {
     client;
@@ -43,8 +43,11 @@ class VolumePresetAccessory extends preset_accessory_1.PresetSwitchAccessory {
         // Retries politely while the XR finishes waking so Shortcuts need no Wait.
         await this.client.setVolumeWhenReady(this.targetVolume, this.zone, { intent });
     }
-    async observeState() {
-        const level = await this.client.getVolume(this.zone);
+    async confirmStandby(timeoutMs) {
+        return this.client.isInStandby(this.zone, { timeoutMs });
+    }
+    async observeState(reason) {
+        const level = await this.client.getVolume(this.zone, reason);
         return { on: level === this.targetVolume, detail: `level ${level}` };
     }
     isZoneInStandby() {

@@ -72,6 +72,12 @@ class ConcertPlatform {
     refreshAllInFlight;
     /** Reason governing the in-flight walk; a joining poll upgrades it. */
     refreshAllReason = 'poll';
+    /** When the last walk over the accessories began. Epoch milliseconds. */
+    lastRefreshAt = 0;
+    /** Waits for the receiver to stop announcing changes. */
+    announcedTimer;
+    /** Follows up a HomeKit read that came too soon after the last walk. */
+    readTimer;
     /** A post-set refresh arrived mid-walk and needs a pass of its own. */
     refreshAgainWhenDone = false;
     stopped = false;
@@ -148,6 +154,8 @@ class ConcertPlatform {
                 this.log.error('Plugin is inactive. Resolve the error above and restart Homebridge.');
                 this.disabled = true;
                 this.stopPolling();
+                // Setup may have stopped before any handler was attached.
+                this.markAllUnavailable();
             }
         });
         this.api.on('shutdown', () => {
@@ -170,6 +178,8 @@ class ConcertPlatform {
             clearInterval(this.pollTimer);
             this.pollTimer = undefined;
         }
+        clearTimeout(this.announcedTimer);
+        clearTimeout(this.readTimer);
         this.refreshAllInFlight = undefined;
         this.client?.close();
     }
@@ -187,8 +197,17 @@ class ConcertPlatform {
         }
         this.log.warn(`${this.accessories.length} cached accessory(ies) will report No Response `
             + 'until the configuration is corrected.');
+        this.markAllUnavailable();
+    }
+    /** Make every known accessory read as "No Response". One that fails does not stop the rest. */
+    markAllUnavailable() {
         for (const accessory of this.accessories) {
-            this.markAccessoryUnavailable(accessory);
+            try {
+                this.markAccessoryUnavailable(accessory);
+            }
+            catch (error) {
+                this.log.error(`Could not mark "${(0, utils_1.forLog)(accessory.displayName)}" as unavailable: ${(0, utils_1.describeError)(error)}`);
+            }
         }
     }
     /**
@@ -213,6 +232,7 @@ class ConcertPlatform {
             host,
             port,
             logger: this.log,
+            onAnnounced: () => this.refreshWhenQuiet(),
             onExchange: (result) => {
                 if (result === 'reply') {
                     this.signals?.noteReply();
@@ -490,6 +510,42 @@ class ConcertPlatform {
         this.startRefreshAll('post-set');
     }
     /**
+     * HomeKit is reading a switch, so re-read the receiver, now or as soon as
+     * the last walk is {@link READ_REFRESH_GAP_MS} ago.
+     *
+     * The scheduled poll can be 90 seconds behind someone's use of the remote.
+     * HomeKit reads every switch when the Home app is opened, so this corrects
+     * the tiles before they are tapped. The read itself does not wait for it.
+     */
+    refreshOnRead() {
+        const waitMs = this.lastRefreshAt + settings_1.READ_REFRESH_GAP_MS - Date.now();
+        if (waitMs <= 0) {
+            this.requestRefresh();
+            return;
+        }
+        if (this.stopped || this.readTimer !== undefined) {
+            return;
+        }
+        // The last walk may be from before a change that was just made.
+        this.readTimer = setTimeout(() => {
+            this.readTimer = undefined;
+            // A receiver that does not answer gets no extra connection for this.
+            if (this.refreshAllInFlight === undefined && this.client?.isAnswering === true) {
+                this.requestRefresh();
+            }
+        }, waitMs);
+        this.readTimer.unref?.();
+    }
+    /** Re-read the receiver once it has stopped announcing changes. */
+    refreshWhenQuiet() {
+        if (this.stopped) {
+            return;
+        }
+        clearTimeout(this.announcedTimer);
+        this.announcedTimer = setTimeout(() => this.requestRefresh(), settings_1.ANNOUNCED_SETTLE_MS);
+        this.announcedTimer.unref?.();
+    }
+    /**
      * Kick off a refresh without awaiting it.
      *
      * An unhandled rejection here would terminate the whole Homebridge process
@@ -528,6 +584,10 @@ class ConcertPlatform {
             return this.refreshAllInFlight;
         }
         this.refreshAllReason = reason;
+        this.lastRefreshAt = Date.now();
+        // This walk serves every read so far.
+        clearTimeout(this.readTimer);
+        this.readTimer = undefined;
         this.refreshAllInFlight = this.runRefreshAll().finally(() => {
             this.refreshAllInFlight = undefined;
             if (this.refreshAgainWhenDone && !this.stopped) {
@@ -566,6 +626,11 @@ class ConcertPlatform {
             // A post-set walk can clear the page when a reply arrives, but only a
             // scheduled poll counts toward the three unreachable cycles.
             if (completed && !this.stopped && this.refreshAllReason === 'poll') {
+                // The poll may have joined a walk that someone's read had started. That
+                // walk is this poll then, with everything that failed before it came.
+                for (const handler of [...this.powerHandlers, ...this.presetHandlers]) {
+                    handler.countAsPoll();
+                }
                 this.signals?.finishPollCycle();
             }
         }
@@ -581,7 +646,7 @@ class ConcertPlatform {
      */
     async checkPower(zone) {
         try {
-            await this.client?.getPowerState(zone);
+            await this.client?.getPowerState(zone, this.refreshAllReason);
         }
         catch (error) {
             this.log.debug(`Zone ${zone} power check failed: ${(0, utils_1.describeError)(error)}`);

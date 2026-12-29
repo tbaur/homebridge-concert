@@ -10,6 +10,7 @@
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.PowerAccessory = void 0;
 const api_1 = require("../api");
+const errors_1 = require("../errors");
 const settings_1 = require("../settings");
 const switch_accessory_1 = require("./switch-accessory");
 /**
@@ -46,6 +47,10 @@ class PowerAccessory extends switch_accessory_1.SwitchAccessory {
      * confirming that takes a settle plus one or more state queries — far longer
      * than HomeKit will wait. Acknowledge the write and confirm out of band.
      *
+     * Only a receiver that is there but stayed silent gets that. One that could
+     * not be reached, or that refused the command and is not in the requested
+     * state either, fails the write.
+     *
      * @returns whether the new power state is confirmed
      */
     async attemptPower(on, intent) {
@@ -54,10 +59,13 @@ class PowerAccessory extends switch_accessory_1.SwitchAccessory {
             return true;
         }
         catch (error) {
-            if (!(0, api_1.isReceiverNotReadyError)(error)) {
+            if (!(error instanceof errors_1.ConnectionError) || !(0, api_1.isReceiverWaking)(error)) {
                 throw error;
             }
             const label = on ? this.onLabel : this.offLabel;
+            // Without this a tap that is already replaced would answer reads with its
+            // own value while the newer one is still being sent.
+            (0, api_1.assertCurrent)(intent, `Power ${label}`);
             this.platform.log.info(`${this.displayName}: confirming ${label} in the background`);
             this.completeInBackground(label, on, 
             // Bounded: while this is pending the switch skips its polls, so an
@@ -74,8 +82,8 @@ class PowerAccessory extends switch_accessory_1.SwitchAccessory {
         // Volume and source presets report differently once power changes.
         this.platform.requestRefresh();
     }
-    async observeState() {
-        return { on: await this.client.getPowerState(this.zone) };
+    async observeState(reason) {
+        return { on: await this.client.getPowerState(this.zone, reason) };
     }
 }
 exports.PowerAccessory = PowerAccessory;

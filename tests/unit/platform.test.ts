@@ -5,6 +5,9 @@
  * See LICENSE file for full license text
  */
 
+import { EventEmitter } from 'node:events'
+import net from 'node:net'
+
 import type { API, Logging, PlatformAccessory } from 'homebridge'
 
 import { ConcertClient } from '../../src/api/client'
@@ -12,7 +15,20 @@ import type { ExchangeResult } from '../../src/api/client'
 import { ConcertSignals } from '../../src/concert-signals'
 import { PagerDutySignals } from '../../src/pagerduty-signals'
 import ConcertPlatform from '../../src/platform'
+import {
+  ANNOUNCED_SETTLE_MS,
+  DEFAULT_REFRESH_RATE_SEC,
+  DEFAULT_REQUEST_TIMEOUT_MS,
+  HOMEKIT_WRITE_BUDGET_MS,
+  POLL_FAILURES_BEFORE_UNKNOWN,
+  READ_REFRESH_GAP_MS,
+  STATE_QUERY_RETRIES,
+  STATE_QUERY_RETRY_MS,
+  UNREACHABLE_POLLS_BEFORE_PAGE,
+} from '../../src/settings'
 import type { ConcertPlatformConfig } from '../../src/types'
+import { advanceInSteps, createFakeSwitch } from './fake-hap'
+import { FakeReceiver } from './fake-receiver'
 
 type TestApi = API & { emit: (event: string) => void }
 
@@ -205,6 +221,32 @@ describe('ConcertPlatform', () => {
     expect(log.error).toHaveBeenCalledWith(
       expect.stringContaining('Failed to set up accessories'),
     )
+  })
+
+  it('makes cached switches read No Response when setup fails before their handlers exist', async () => {
+    const api = createMockApi()
+    const log = createLog()
+    ;(api.unregisterPlatformAccessories as unknown as jest.Mock).mockImplementation(() => {
+      throw new Error('HAP is unhappy')
+    })
+    const { onChar, switchService, state } = createFakeSwitch(true)
+    const platform = new ConcertPlatform(log, validConfig(), api)
+    platform.configureAccessory({ UUID: 'uuid-stale', displayName: 'Stale' } as PlatformAccessory)
+    platform.configureAccessory({
+      UUID: api.hap.uuid.generate('concert-z1:power'),
+      displayName: 'XR-8S Power',
+      context: { kind: 'power', zone: 1 },
+      getService: jest.fn(() => switchService),
+      on: jest.fn(),
+    } as unknown as PlatformAccessory)
+
+    api.emit('didFinishLaunching')
+
+    // With no handler HAP would answer reads from its cache and accept writes.
+    expect(() => onChar.read()).toThrow()
+    await expect(onChar.write(false)).rejects.toThrow()
+    expect(state.value).toBe(true)
+    api.emit('shutdown')
   })
 
   it('registers power, volume, and source accessories on launch', async () => {
@@ -850,8 +892,8 @@ describe('ConcertPlatform', () => {
 
     // Zone 1 through its switch, zone 2 through the check. Without the check a
     // zone 2 preset cannot tell standby from a failed query.
-    expect(ConcertClient.prototype.getPowerState).toHaveBeenCalledWith(1)
-    expect(ConcertClient.prototype.getPowerState).toHaveBeenCalledWith(2)
+    expect(ConcertClient.prototype.getPowerState).toHaveBeenCalledWith(1, 'poll')
+    expect(ConcertClient.prototype.getPowerState).toHaveBeenCalledWith(2, 'poll')
     api.emit('shutdown')
   })
 
@@ -868,7 +910,7 @@ describe('ConcertPlatform', () => {
     await settleRefresh()
 
     expect(ConcertClient.prototype.getPowerState).toHaveBeenCalledTimes(1)
-    expect(ConcertClient.prototype.getPowerState).toHaveBeenCalledWith(1)
+    expect(ConcertClient.prototype.getPowerState).toHaveBeenCalledWith(1, 'poll')
     api.emit('shutdown')
   })
 
@@ -985,6 +1027,239 @@ describe('ConcertPlatform', () => {
 
     expect(noteReply).toHaveBeenCalledTimes(2)
     expect(noteUnreachable).toHaveBeenCalledTimes(1)
+    api.emit('shutdown')
+  })
+
+  describe('a change made with the remote or the front panel', () => {
+    /** A running platform with one CD switch, after its first poll. */
+    async function running(): Promise<{ platform: ConcertPlatform, reads: jest.SpyInstance, announce: () => void, api: TestApi }> {
+      const api = createMockApi()
+      const platform = new ConcertPlatform(createLog(), validConfig({
+        accessories: [{ type: 'sourcePreset', name: 'CD', zone: 1, source: 'cd' }],
+      }), api)
+      api.emit('didFinishLaunching')
+      await jest.advanceTimersByTimeAsync(0)
+      const { client } = platform as unknown as {
+        client: { onAnnounced?: () => void, unacceptedDialMs: number }
+      }
+      // The queries are stubbed, so the connection they would have opened is too.
+      client.unacceptedDialMs = 0
+      return {
+        platform,
+        reads: jest.mocked(ConcertClient.prototype.getSource) as unknown as jest.SpyInstance,
+        announce: () => client.onAnnounced?.(),
+        api,
+      }
+    }
+
+    beforeEach(() => {
+      jest.useFakeTimers({ now: 0 })
+    })
+
+    it('is looked for when HomeKit reads a switch, as when the Home app is opened', async () => {
+      const { platform, reads } = await running()
+      await jest.advanceTimersByTimeAsync(READ_REFRESH_GAP_MS)
+      const before = reads.mock.calls.length
+
+      platform.refreshOnRead()
+      platform.refreshOnRead()
+      await jest.advanceTimersByTimeAsync(0)
+      expect(reads).toHaveBeenCalledTimes(before + 1)
+
+      // The Home app reads every tile, and a home hub reads often.
+      platform.refreshOnRead()
+      await jest.advanceTimersByTimeAsync(0)
+      expect(reads).toHaveBeenCalledTimes(before + 1)
+
+      await jest.advanceTimersByTimeAsync(READ_REFRESH_GAP_MS)
+      platform.refreshOnRead()
+      await jest.advanceTimersByTimeAsync(0)
+      expect(reads).toHaveBeenCalledTimes(before + 2)
+    })
+
+    it('is looked for as soon as the gap is over when HomeKit reads right after a walk', async () => {
+      const { platform, reads } = await running()
+      const before = reads.mock.calls.length
+
+      // Changed after the poll at launch, and then the Home app is opened.
+      await jest.advanceTimersByTimeAsync(1_000)
+      platform.refreshOnRead()
+      platform.refreshOnRead()
+      await jest.advanceTimersByTimeAsync(1_000)
+      platform.refreshOnRead()
+      await jest.advanceTimersByTimeAsync(READ_REFRESH_GAP_MS - 2_001)
+      expect(reads).toHaveBeenCalledTimes(before)
+      await jest.advanceTimersByTimeAsync(1)
+      expect(reads).toHaveBeenCalledTimes(before + 1)
+
+      // All of them share that one walk.
+      await jest.advanceTimersByTimeAsync(3 * READ_REFRESH_GAP_MS)
+      expect(reads).toHaveBeenCalledTimes(before + 1)
+    })
+
+    it('is looked for after the newest walk when another one ran since the first read', async () => {
+      const { platform, reads } = await running()
+      await jest.advanceTimersByTimeAsync(1_000)
+      platform.refreshOnRead()
+      await jest.advanceTimersByTimeAsync(2_000)
+      platform.requestRefresh()
+      await jest.advanceTimersByTimeAsync(1_000)
+      const before = reads.mock.calls.length
+
+      platform.refreshOnRead()
+      await jest.advanceTimersByTimeAsync(READ_REFRESH_GAP_MS - 1_001)
+      expect(reads).toHaveBeenCalledTimes(before)
+      await jest.advanceTimersByTimeAsync(1)
+      expect(reads).toHaveBeenCalledTimes(before + 1)
+    })
+
+    it('is read once the receiver has announced it and gone quiet', async () => {
+      const { reads, announce } = await running()
+      const before = reads.mock.calls.length
+
+      // Turning the volume knob announces every step.
+      for (let step = 0; step < 5; step += 1) {
+        announce()
+        await jest.advanceTimersByTimeAsync(ANNOUNCED_SETTLE_MS - 1)
+      }
+      expect(reads).toHaveBeenCalledTimes(before)
+      await jest.advanceTimersByTimeAsync(1)
+      expect(reads).toHaveBeenCalledTimes(before + 1)
+    })
+
+    it('is not read after Homebridge began to stop', async () => {
+      const { platform, reads, announce, api } = await running()
+      const before = reads.mock.calls.length
+      announce()
+      platform.refreshOnRead()
+      api.emit('shutdown')
+      platform.refreshOnRead()
+      expect(jest.getTimerCount()).toBe(0)
+      await jest.advanceTimersByTimeAsync(ANNOUNCED_SETTLE_MS + READ_REFRESH_GAP_MS)
+      platform.refreshOnRead()
+      await jest.advanceTimersByTimeAsync(READ_REFRESH_GAP_MS)
+      expect(reads).toHaveBeenCalledTimes(before)
+    })
+  })
+})
+
+describe('ConcertPlatform in an outage', () => {
+  afterEach(() => {
+    jest.useRealTimers()
+  })
+
+  it.each([
+    ['refuses connections', () => Object.assign(new Error('connect EHOSTUNREACH'), { code: 'EHOSTUNREACH' })],
+    ['accepts none', () => undefined],
+  ])('opens no extra connection for reads right after a poll when the receiver %s', async (_name, failure) => {
+    jest.useFakeTimers({ now: 0 })
+    const dial = jest.spyOn(net, 'createConnection').mockImplementation((() => {
+      const socket = Object.assign(new EventEmitter(), { write: () => true, destroy: () => undefined })
+      const error = failure()
+      if (error !== undefined) {
+        void Promise.resolve().then(() => socket.emit('error', error))
+      }
+      return socket
+    }) as unknown as typeof net.createConnection)
+    // One query per walk, so that nothing but the read itself holds it back.
+    const api = createMockApi()
+    const platform = new ConcertPlatform(createLog(), validConfig(), api)
+    api.emit('didFinishLaunching')
+    await advanceInSteps(1_000)
+    platform.refreshOnRead()
+    await advanceInSteps(DEFAULT_REFRESH_RATE_SEC * 1_000 / 2)
+    expect(dial).toHaveBeenCalledTimes(1 + STATE_QUERY_RETRIES)
+    api.emit('shutdown')
+  })
+
+  it('opens no extra connection for a read once a command has found the receiver gone', async () => {
+    jest.useFakeTimers({ now: 0 })
+    const receiver = new FakeReceiver()
+    receiver.isOn = true
+    const dial = jest.spyOn(net, 'createConnection').mockImplementation(receiver.createConnection)
+    const api = createMockApi()
+    const platform = new ConcertPlatform(createLog(), validConfig(), api)
+    api.emit('didFinishLaunching')
+    await advanceInSteps(500)
+    receiver.isReachable = false
+
+    platform.refreshOnRead()
+    const { client } = platform as unknown as { client: ConcertClient }
+    const write = client.setPower(false, 1, { timeoutMs: HOMEKIT_WRITE_BUDGET_MS }).catch(() => undefined)
+    await advanceInSteps(HOMEKIT_WRITE_BUDGET_MS)
+    await write
+    const dials = dial.mock.calls.length
+    await advanceInSteps(4 * READ_REFRESH_GAP_MS)
+    expect(dial).toHaveBeenCalledTimes(dials)
+    api.emit('shutdown')
+  })
+
+  it('reports No Response after the same number of polls when each one joins the walk of a read', async () => {
+    jest.useFakeTimers({ now: 0 })
+    const receiver = new FakeReceiver()
+    receiver.isOn = true
+    jest.spyOn(net, 'createConnection').mockImplementation(receiver.createConnection)
+    const log = createLog()
+    const api = createMockApi()
+    const platform = new ConcertPlatform(log, validConfig({
+      accessories: [
+        { type: 'power', name: 'Power', zone: 1 },
+        { type: 'volumePreset', name: 'Volume', zone: 1, volume: 40 },
+      ],
+    }), api)
+    api.emit('didFinishLaunching')
+    await advanceInSteps(1_000)
+    receiver.isReachable = false
+
+    // Power has just failed, and volume is being asked, when the poll comes.
+    const powerFailsAfterMs = 2 * DEFAULT_REQUEST_TIMEOUT_MS + STATE_QUERY_RETRY_MS
+    for (let poll = 1; poll <= POLL_FAILURES_BEFORE_UNKNOWN; poll++) {
+      await advanceInSteps(poll * DEFAULT_REFRESH_RATE_SEC * 1_000 - powerFailsAfterMs - 1_000 - Date.now())
+      platform.refreshOnRead()
+      await advanceInSteps(powerFailsAfterMs + 1_000)
+    }
+    await advanceInSteps(2 * powerFailsAfterMs)
+    for (const name of ['Power', 'Volume']) {
+      expect(log.warn).toHaveBeenCalledWith(
+        `${name}: state unknown after ${POLL_FAILURES_BEFORE_UNKNOWN} failed polls; reporting No Response`,
+      )
+    }
+    api.emit('shutdown')
+  })
+
+  it('pages after the same number of polls, however often HomeKit reads a switch', async () => {
+    jest.useFakeTimers({ now: 0 })
+    jest.spyOn(net, 'createConnection').mockImplementation((() => {
+      const socket = Object.assign(new EventEmitter(), { write: () => true, destroy: () => undefined })
+      void Promise.resolve().then(() => socket.emit(
+        'error',
+        Object.assign(new Error('connect EHOSTUNREACH'), { code: 'EHOSTUNREACH' }),
+      ))
+      return socket
+    }) as unknown as typeof net.createConnection)
+    const write = jest.spyOn(PagerDutySignals.prototype, 'write').mockImplementation(() => undefined)
+    jest.spyOn(PagerDutySignals.prototype, 'close').mockImplementation(() => undefined)
+    const api = Object.assign(createMockApi(), { user: { storagePath: () => 'hb-storage' } })
+    const platform = new ConcertPlatform(
+      createLog(),
+      validConfig({ options: { pagerdutySignals: true } }),
+      api,
+    )
+    api.emit('didFinishLaunching')
+
+    // The first poll runs at launch. Reads fall between the polls.
+    const readEveryMs = 60_000
+    const pagesAtMs = (UNREACHABLE_POLLS_BEFORE_PAGE - 1) * DEFAULT_REFRESH_RATE_SEC * 1_000
+    for (let elapsed = 0; elapsed < pagesAtMs; elapsed += 1_000) {
+      if (elapsed % readEveryMs === readEveryMs / 2) {
+        platform.refreshOnRead()
+      }
+      await jest.advanceTimersByTimeAsync(1_000)
+    }
+    expect(write).not.toHaveBeenCalled()
+
+    await jest.advanceTimersByTimeAsync(5_000)
+    expect(write).toHaveBeenCalledWith('receiver-offline', expect.objectContaining({ active: true }))
     api.emit('shutdown')
   })
 })

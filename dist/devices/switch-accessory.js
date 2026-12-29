@@ -25,14 +25,17 @@ class SwitchAccessory {
     /** Validated cache context; subclasses read their own fields from it. */
     context;
     zone;
-    /** Cached value served to HomeKit gets. */
+    /** Cached value served to HomeKit gets. Means nothing until {@link hasObservedState}. */
     isOn = false;
     /** False until a query or set has revealed the receiver's real state. */
     hasObservedState = false;
-    /** When {@link isOn} was last confirmed against the receiver. */
-    stateConfirmedAt = 0;
     /** Consecutive failed polls; state becomes unknown once it reaches the limit. */
     consecutivePollFailures = 0;
+    /**
+     * How this walk's re-read failed. It does not count toward the streak, unless
+     * {@link countAsPoll} finds that a scheduled poll joined the walk.
+     */
+    uncountedFailure;
     /** When the current failure streak was last reported at warn level. */
     lastPollFailureWarnAt = 0;
     /** A set that outlived its HomeKit write and is still completing. */
@@ -51,6 +54,11 @@ class SwitchAccessory {
     refreshInFlight;
     /** True after the first consecutive poll failure has been logged at warn. */
     pollFailureActive = false;
+    /**
+     * What HomeKit held before the first write that is not settled by a reading
+     * yet. It is all there is to go back to while no state has been read.
+     */
+    valueBeforeSet;
     constructor(platform, accessory) {
         this.platform = platform;
         this.accessory = accessory;
@@ -117,6 +125,7 @@ class SwitchAccessory {
      * HDMI-CEC, etc. — not a HomeKit write handled by this plugin.
      */
     async refresh(reason = 'poll') {
+        this.uncountedFailure = undefined;
         if (this.shouldSkipPoll()) {
             return;
         }
@@ -128,10 +137,16 @@ class SwitchAccessory {
         });
         return this.refreshInFlight;
     }
+    countAsPoll() {
+        if (this.uncountedFailure !== undefined) {
+            this.noteRefreshFailed(this.uncountedFailure, 'poll');
+            this.uncountedFailure = undefined;
+        }
+    }
     async runRefresh(reason) {
         const setGenerationAtStart = this.setGeneration;
         try {
-            const observation = await this.observeState();
+            const observation = await this.observeState(reason);
             if (this.isSupersededSince(setGenerationAtStart)) {
                 return;
             }
@@ -143,7 +158,7 @@ class SwitchAccessory {
             }
             // Keep the last known On value: a transient timeout must not flip the
             // switch and then log a fake "(external)" change when the poll recovers.
-            this.noteRefreshFailed(error, reason);
+            this.noteRefreshFailed((0, utils_1.describeError)(error), reason);
         }
     }
     applyObservation({ on, detail }) {
@@ -163,22 +178,13 @@ class SwitchAccessory {
     recordState(on) {
         this.isOn = on;
         this.hasObservedState = true;
-        this.stateConfirmedAt = Date.now();
+        this.valueBeforeSet = undefined;
+        this.uncountedFailure = undefined;
         this.consecutivePollFailures = 0;
         // Clears the warn ratchet too. Resetting only the counter meant a recovery
         // silently ended a failure streak without saying so, and demoted the *next*
         // streak's first failure to debug for up to an hour.
         this.notePollRecovered();
-    }
-    /**
-     * True when the cached value is recent enough to act on without re-reading.
-     *
-     * Anything older may have been changed at the front panel or by a remote
-     * since the last poll.
-     */
-    isStateFresh() {
-        return this.hasObservedState
-            && Date.now() - this.stateConfirmedAt < settings_1.STATE_FRESHNESS_MS;
     }
     /**
      * Run a HomeKit-initiated write with set/poll race protection.
@@ -190,6 +196,7 @@ class SwitchAccessory {
      */
     async runTrackedSet(apply, onApplied) {
         const mySet = ++this.setGeneration;
+        this.valueBeforeSet ??= Boolean(this.switchService.getCharacteristic(this.platform.Characteristic.On).value);
         try {
             const applied = await apply();
             if (mySet !== this.setGeneration || !applied) {
@@ -204,7 +211,7 @@ class SwitchAccessory {
                 // another switch does not, and HAP is about to store the value that was
                 // tapped here, so put back what the receiver actually holds.
                 if (mySet === this.setGeneration) {
-                    this.snapCharacteristic(this.isOn);
+                    this.restoreCharacteristic();
                 }
                 return;
             }
@@ -215,25 +222,55 @@ class SwitchAccessory {
             }
             this.platform.log.error(`${this.displayName}: set failed: ${(0, utils_1.describeError)(error)}`);
             this.platform.log.debug((0, utils_1.describeErrorStack)(error));
-            // Revert the characteristic so HomeKit does not show a lying state. HAP
-            // skips its own write-back when the handler throws, so this one sticks.
-            this.switchService.updateCharacteristic(this.platform.Characteristic.On, this.isOn);
+            // Throwing is what refuses the write: HAP then keeps the value it had.
+            this.restoreCharacteristic();
             throw this.hapError(error);
         }
     }
     /**
-     * Correct the characteristic to the value the receiver actually holds, for a
-     * write we chose not to act on.
+     * Put back the last value read from the receiver, for a write that did not
+     * take effect, or No Response when nothing has been read.
+     *
+     * {@link isOn} starts out false and keeps its value through an outage, so
+     * pushing it without a reading would tell HomeKit about an Off that nobody
+     * saw, or an On from before the receiver went away. An error alone is not
+     * enough either: HAP keeps the value and tells no controller, so every open
+     * Home app would go on showing the write as done. So the value from before
+     * the write goes out first, and reads then report No Response.
      *
      * Deferred to the next macrotask on purpose: HAP assigns the *written* value
      * to the characteristic after the set handler resolves, so anything pushed
-     * synchronously from inside `onSet` is overwritten and the Home app keeps
-     * showing the value the user tapped.
+     * before that is overwritten and the Home app keeps showing the value the
+     * user tapped. The value is read then too, in case a newer write has landed.
      */
-    snapCharacteristic(on) {
+    restoreCharacteristic() {
         setImmediate(() => {
-            this.switchService.updateCharacteristic(this.platform.Characteristic.On, on);
+            const { On } = this.platform.Characteristic;
+            if (this.hasObservedState) {
+                this.switchService.updateCharacteristic(On, this.isOn);
+            }
+            else {
+                if (this.valueBeforeSet !== undefined) {
+                    this.switchService.updateCharacteristic(On, this.valueBeforeSet);
+                }
+                this.switchService.updateCharacteristic(On, this.notObservedError());
+            }
         });
+    }
+    /**
+     * Refuse a write that sends nothing while the receiver's state is unknown.
+     *
+     * Accepting it would turn a switch that reads No Response into a plain Off.
+     *
+     * @throws a HAP status when no state has been read
+     */
+    assertObserved() {
+        if (!this.hasObservedState) {
+            throw this.notObservedError();
+        }
+    }
+    notObservedError() {
+        return this.hapError(new Error('receiver state not observed yet'));
     }
     /** Push confirmed state to HomeKit immediately (poll path, no HAP write pending). */
     pushCharacteristic(on) {
@@ -244,13 +281,22 @@ class SwitchAccessory {
         return this.backgroundSet !== undefined;
     }
     /**
-     * The in-flight background set, if any.
+     * The in-flight background set, if any. Never rejects.
      *
-     * Identity (not just presence) so a deferred wake log can tell “this wake”
-     * from a later write that replaced it.
+     * The set itself (not just its presence) so a deferred wake log can end with
+     * the wake it belongs to.
      */
     get pendingBackgroundSet() {
         return this.backgroundSet;
+    }
+    /**
+     * Stop answering reads with the value a background set was going to produce.
+     *
+     * For a set that the user took back. It may need a moment to notice, and a
+     * read in that moment must not flip the tile On again.
+     */
+    forgetPendingTarget() {
+        this.pendingTarget = undefined;
     }
     /**
      * Finish a set that cannot complete inside HAP's write budget.
@@ -259,6 +305,8 @@ class SwitchAccessory {
      * own grace period and discards whatever the handler eventually returns, so a
      * receiver that needs ~20s to wake can never be waited out inside the write.
      * The write is acknowledged and the real outcome pushed to HomeKit when known.
+     * So this is only for a receiver that is known to be there: for any other
+     * failure the write has to throw, or HomeKit reports a success that never was.
      *
      * @param target - The On value the set will produce, reported to HomeKit
      *   reads until the set finishes
@@ -280,7 +328,7 @@ class SwitchAccessory {
                     // Another switch's write replaced this one. HomeKit still shows the
                     // value that was tapped here, so put back the real one.
                     this.platform.log.debug(`${this.displayName}: ${describe} replaced by a newer write`);
-                    this.pushCharacteristic(this.isOn);
+                    this.restoreCharacteristic();
                     return;
                 }
                 if (error instanceof errors_1.ClientClosedError) {
@@ -289,7 +337,7 @@ class SwitchAccessory {
                 }
                 this.platform.log.error(`${this.displayName}: ${describe} did not complete: ${(0, utils_1.describeError)(error)}`);
                 // HomeKit was told the write succeeded; put the real value back.
-                this.pushCharacteristic(this.isOn);
+                this.restoreCharacteristic();
             }
         };
         // Nothing above is expected to throw, but this promise is deliberately not
@@ -309,17 +357,18 @@ class SwitchAccessory {
         this.pendingTarget = { generation: mySet, on: target };
     }
     handleGetOn() {
+        // Someone is looking. Answer with what is known now, and have it corrected
+        // in a moment if the remote or the front panel has changed it since.
+        this.platform.refreshOnRead();
         // HomeKit was told this write succeeded. Answering a read with the old
         // value would flip the tile back, and a Shortcut would act on it.
         const pending = this.pendingTarget;
         if (pending !== undefined && pending.generation === this.setGeneration) {
             return pending.on;
         }
-        if (!this.hasObservedState) {
-            // Reporting "No Response" beats answering with a fabricated Off that an
-            // automation might act on before the first poll completes.
-            throw this.hapError(new Error('receiver state not observed yet'));
-        }
+        // Reporting "No Response" beats answering with a fabricated Off that an
+        // automation might act on before the first poll completes.
+        this.assertObserved();
         return this.isOn;
     }
     /**
@@ -340,14 +389,14 @@ class SwitchAccessory {
             : HAPStatus.SERVICE_COMMUNICATION_FAILURE;
         return new HapStatusError(status);
     }
-    noteRefreshFailed(error, reason) {
-        const message = (0, utils_1.describeError)(error);
+    noteRefreshFailed(message, reason) {
         if (reason === 'post-set') {
             // The receiver routinely rejects reads for ~20s after waking, so a failure
             // on this opportunistic re-read is expected. Reporting it at warn — or
             // counting it toward the "No Response" streak — would raise a false alarm
             // every time the user powers on.
             this.platform.log.debug(`${this.displayName}: post-set re-read failed: ${message}`);
+            this.uncountedFailure = message;
             return;
         }
         this.consecutivePollFailures += 1;

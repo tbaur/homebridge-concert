@@ -10,15 +10,26 @@
 /** TCP connect / write / timeout failure talking to the receiver. */
 export class ConnectionError extends Error {
   /**
-   * True when the query breaker refused this attempt before dialing.
-   * The receiver was not contacted, so the attempt is not a new failure.
+   * True when the plugin itself held this query back or cut it short: the query
+   * breaker refused it before dialing, or it made room for a HomeKit write. It
+   * says nothing about the receiver, so it is not a new failure.
    */
   readonly paused: boolean
+  /**
+   * True when the receiver is known to be there: it accepted a connection but
+   * did not answer, or it took a power-on moments ago. False when nothing shows
+   * that it is there.
+   */
+  readonly reached: boolean
 
-  constructor(message: string, options?: { cause?: unknown; paused?: boolean }) {
+  constructor(
+    message: string,
+    options?: { cause?: unknown; paused?: boolean; reached?: boolean },
+  ) {
     super(message, options?.cause !== undefined ? { cause: options.cause } : undefined)
     this.name = 'ConnectionError'
     this.paused = options?.paused === true
+    this.reached = options?.reached === true
   }
 }
 

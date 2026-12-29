@@ -14,7 +14,7 @@ const preset_accessory_1 = require("./preset-accessory");
 /**
  * Exposes an input source as a HomeKit Switch:
  * On → current source equals the target; set On → select that source.
- * Set Off is a no-op (Off only means "not on this input").
+ * Set Off leaves the input alone (Off only means "not on this input").
  */
 class SourcePresetAccessory extends preset_accessory_1.PresetSwitchAccessory {
     client;
@@ -50,8 +50,11 @@ class SourcePresetAccessory extends preset_accessory_1.PresetSwitchAccessory {
         // Retries politely while the XR finishes waking so Shortcuts need no Wait.
         await this.client.setSourceWhenReady(this.targetSource, this.zone, { intent });
     }
-    async observeState() {
-        const current = await this.client.getSource(this.zone);
+    async confirmStandby(timeoutMs) {
+        return this.client.isInStandby(this.zone, { timeoutMs });
+    }
+    async observeState(reason) {
+        const current = await this.client.getSource(this.zone, reason);
         return {
             on: current === this.targetSource,
             detail: `source ${(0, protocol_1.resolveSourceDefinition)(current)?.label ?? current}`,

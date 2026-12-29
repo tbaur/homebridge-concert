@@ -11,10 +11,11 @@ import type { ConcertClient, WriteIntent } from '../api';
 import { PresetSwitchAccessory } from './preset-accessory';
 import type { StateObservation } from './switch-accessory';
 import type ConcertPlatform from '../platform';
+import type { RefreshReason } from '../types';
 /**
  * Exposes a volume level as a HomeKit Switch:
  * On → current volume equals the target; set On → set that volume.
- * Set Off is a no-op (Off only means "not at this level").
+ * Set Off leaves the level alone (Off only means "not at this level").
  */
 export declare class VolumePresetAccessory extends PresetSwitchAccessory {
     private readonly client;
@@ -25,7 +26,8 @@ export declare class VolumePresetAccessory extends PresetSwitchAccessory {
     protected beginPresetWrite(): WriteIntent;
     protected applyPresetNow(timeoutMs: number, intent: WriteIntent): Promise<void>;
     protected applyPresetWhenReady(intent: WriteIntent): Promise<void>;
-    protected observeState(): Promise<StateObservation>;
+    protected confirmStandby(timeoutMs: number): Promise<boolean>;
+    protected observeState(reason: RefreshReason): Promise<StateObservation>;
     protected isZoneInStandby(): boolean;
 }
 //# sourceMappingURL=volume-preset.d.ts.map

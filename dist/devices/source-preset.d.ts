@@ -11,10 +11,11 @@ import type { ConcertClient, WriteIntent } from '../api';
 import { PresetSwitchAccessory } from './preset-accessory';
 import type { StateObservation } from './switch-accessory';
 import type ConcertPlatform from '../platform';
+import type { RefreshReason } from '../types';
 /**
  * Exposes an input source as a HomeKit Switch:
  * On → current source equals the target; set On → select that source.
- * Set Off is a no-op (Off only means "not on this input").
+ * Set Off leaves the input alone (Off only means "not on this input").
  */
 export declare class SourcePresetAccessory extends PresetSwitchAccessory {
     private readonly client;
@@ -26,7 +27,8 @@ export declare class SourcePresetAccessory extends PresetSwitchAccessory {
     protected beginPresetWrite(): WriteIntent;
     protected applyPresetNow(timeoutMs: number, intent: WriteIntent): Promise<void>;
     protected applyPresetWhenReady(intent: WriteIntent): Promise<void>;
-    protected observeState(): Promise<StateObservation>;
+    protected confirmStandby(timeoutMs: number): Promise<boolean>;
+    protected observeState(reason: RefreshReason): Promise<StateObservation>;
     protected isZoneInStandby(): boolean;
 }
 //# sourceMappingURL=source-preset.d.ts.map

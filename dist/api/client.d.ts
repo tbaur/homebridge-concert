@@ -13,12 +13,16 @@
  * the whole request timeout, and the next command dials. Commands are
  * serialized so two requests are never in flight together.
  *
+ * A set that fails says whether the receiver was there (`reached` on
+ * {@link ConnectionError}), so a caller can tell a receiver that is still
+ * waking from one that is gone.
+ *
  * Every HomeKit write carries a {@link WriteIntent}. A newer write of the same
  * kind on the same zone makes the older one stale, and a stale write is never
  * sent again, so a background retry cannot land after the user's later choice.
  */
 import net from 'node:net';
-import type { PluginLogger } from '../types';
+import type { PluginLogger, RefreshReason } from '../types';
 import { type SourceDefinition, type SourceId } from './protocol';
 /** What one exchange with the receiver meant for the offline page. */
 export type ExchangeResult = 'reply' | 'unreachable';
@@ -37,6 +41,12 @@ export interface ConcertClientOptions {
      * dialing is not reported. Optional so the client stays usable without signals.
      */
     onExchange?: (result: ExchangeResult) => void;
+    /**
+     * The receiver sent a power, volume or input state that nobody asked for and
+     * that differs from the last one seen, as after someone used the remote. It
+     * is only a hint to read again: the frame may also be a late answer.
+     */
+    onAnnounced?: () => void;
 }
 /** Which receiver setting a write changes. Writes supersede others of the same kind and zone. */
 export type WriteKind = 'power' | 'volume' | 'source';
@@ -69,6 +79,12 @@ export interface WhenReadyOptions {
     intent?: WriteIntent;
 }
 /**
+ * Stop a write that a newer one has replaced.
+ *
+ * @throws {SupersededError} when `intent` is no longer the newest write
+ */
+export declare function assertCurrent(intent: WriteIntent | undefined, label: string): void;
+/**
  * Sends framed automation commands to an AudioControl Concert receiver over TCP.
  */
 export declare class ConcertClient {
@@ -83,6 +99,7 @@ export declare class ConcertClient {
     private readonly log;
     private readonly createConnection;
     private readonly onExchange?;
+    private readonly onAnnounced?;
     /** Coalesce concurrent volume queries for the same zone (poll fan-out). */
     private readonly volumeQueryInFlight;
     /** Coalesce concurrent source queries for the same zone (poll fan-out). */
@@ -93,15 +110,23 @@ export declare class ConcertClient {
     private readonly inFlightAborts;
     /** Open control connection. Absent after a timeout, error, or peer close. */
     private session?;
+    /** The newest HomeKit power-on per zone. Absent once it failed or standby replaced it. */
+    private readonly powerOnByZone;
+    /** Data of the last state frame per `command:zone`, to tell a change from a repeat. */
+    private readonly lastStateFrames;
+    /**
+     * How long dials have gone unaccepted since the last accepted one, in ms.
+     * Infinite after a failed dial, and until the first accepted one. See
+     * {@link isReceiverThere}.
+     */
+    private unacceptedDialMs;
     /** Aborts pending retry sleeps and in-flight requests on shutdown. */
     private readonly shutdown;
     private isClosed;
-    /** Consecutive query failures, used to open {@link queryBreakerOpenUntil}. */
-    private consecutiveQueryFailures;
-    /** Epoch ms until which queries fail fast instead of dialing an absent receiver. */
-    private queryBreakerOpenUntil;
-    /** How many times the breaker has opened without an intervening success. */
-    private queryBreakerOpenCount;
+    /** Pauses the scheduled polls. Only their own failures count. */
+    private pollBreaker;
+    /** Pauses the re-reads between polls. Every failure counts. */
+    private rereadBreaker;
     /** Newest write id per `kind:zone`. An intent whose id is older is stale. */
     private readonly latestWrite;
     /**
@@ -122,6 +147,38 @@ export declare class ConcertClient {
      */
     getLastPowerState(zone?: number): boolean | undefined;
     private rememberPowerState;
+    /** True when a HomeKit power-on is pending, or finished so recently that the zone may still be booting. */
+    private isWaking;
+    /**
+     * True when the zone is in standby and no HomeKit power-on is waking it.
+     *
+     * A preset asks this after it failed, because a zone in standby and a zone
+     * that is still booting refuse a command in the same way. The receiver is
+     * asked again rather than trusting the last poll, which may be older than
+     * someone's use of the remote. No answer, or a refused power query, is not a
+     * reading: a zone in standby answers that query, and one that boots may not.
+     */
+    isInStandby(zone?: number, options?: SetOptions): Promise<boolean>;
+    /**
+     * True when the receiver took a power-on so recently that it may be booting.
+     *
+     * It is known to be there then, even while it answers nothing and a new
+     * connection needs more than one try. Once the zone has answered that it is
+     * on, silence means what it always does.
+     */
+    private isBooting;
+    /**
+     * True unless something shows that the receiver is gone.
+     *
+     * For a write that got no answer. A receiver that lost power leaves its
+     * connection open but accepts no new one, and a write keeps enough time back
+     * to have one dialed. So the dials decide, and not whether a connection is
+     * open when the write gives up: another write may have dropped it a moment
+     * before. Dials that were cut short add up, because each one asked again.
+     */
+    private isReceiverThere;
+    /** How much longer the dial in progress has to go unaccepted before it decides. */
+    private undecidedDialMs;
     /**
      * Start a HomeKit write of `kind` on `zone`, making any earlier one stale.
      *
@@ -150,7 +207,8 @@ export declare class ConcertClient {
      * An absent receiver otherwise costs every accessory a full connect+retry
      * cycle on every poll tick, which can consume most of the poll interval.
      * Only queries consult the breaker — a HomeKit set is a deliberate user
-     * action and always gets to try.
+     * action and always gets to try. A re-read waits out both pauses, a
+     * scheduled poll only its own.
      */
     private assertQueryAllowed;
     /**
@@ -160,6 +218,8 @@ export declare class ConcertClient {
      * the breaker returned before dialing.
      */
     private observeExchange;
+    /** False once a query got no answer, or nothing accepted a dial, until the receiver is back. */
+    get isAnswering(): boolean;
     /** A completed exchange proves the receiver is reachable; reset the breaker. */
     private noteReachable;
     /**
@@ -169,8 +229,15 @@ export declare class ConcertClient {
      * sweep issues a query per command type, so counting per query advanced the
      * backoff several steps at a time and pushed recovery minutes past the point
      * the receiver came back.
+     *
+     * Only a scheduled poll may pause the polls. Someone who keeps opening the
+     * Home app in an outage would otherwise use up the dials, and the polls that
+     * count toward the offline page would all find polling paused. The re-reads
+     * that person sets off get a pause of their own, so that they do not dial a
+     * receiver that says nothing over and over.
      */
     private noteUnreachable;
+    private countFailure;
     /**
      * Run a query, keeping the breaker state in sync. Only transport failures
      * count as unreachable. A ProtocolError means the receiver answered, so it
@@ -185,14 +252,26 @@ export declare class ConcertClient {
      * budget, and HAP reports the plugin as slowing down Homebridge.
      */
     private withExclusive;
-    /** Resolve when `turn` settles, or reject if `deadline` passes first. */
+    /**
+     * Resolve when `turn` settles, or reject if `deadline` passes first.
+     *
+     * A query that is still unanswered when only the reserve is left has to make
+     * room. HomeKit reads start queries, so one is often under way when a switch
+     * is tapped, and on a dead connection it would use up the whole write.
+     */
     private waitForTurn;
+    /** Give up on the query in flight, if there is one, so that a write can go first. */
+    private interruptQuery;
     /**
      * Retry a ConnectionError once, on a new connection.
      *
      * A single dropped request never gets here: {@link writeRequest} resends it
      * on the same socket. Reaching this means the socket failed or stayed silent
      * for the whole request timeout, so it was dropped and this dials again.
+     *
+     * An attempt that {@link interruptQuery} cut short does not count. It had no
+     * fair try, and a few quick taps would otherwise use up every check of a
+     * power command that is being confirmed.
      */
     private withQueryRetry;
     /** Retry sleep that wakes early on shutdown and never holds the event loop open. */
@@ -203,7 +282,7 @@ export declare class ConcertClient {
      * An unanswered request is resent on the same socket; a socket that stays
      * silent for the whole timeout is dropped and the query retried once.
      */
-    getPowerState(zone?: number): Promise<boolean>;
+    getPowerState(zone?: number, reason?: RefreshReason): Promise<boolean>;
     /**
      * Query power with one retry.
      *
@@ -233,13 +312,27 @@ export declare class ConcertClient {
      */
     private setWithVerify;
     /**
+     * True when a power command was refused although the zone is as asked.
+     *
+     * A booting zone may refuse everything, also a second Power On from a scene
+     * that runs while it boots. The power state tells that from a real refusal.
+     * When that cannot be read either, the command is sent again every
+     * {@link WAKE_RETRY_INTERVAL_MS}, as a volume is, except within a HomeKit
+     * write. Only a refused command: one that met silence may have been taken,
+     * and sending it again later would undo someone's use of the remote.
+     *
+     * @throws {ConnectionError} when the power state cannot be read in time, so
+     *   the caller confirms it later instead of reporting a failure
+     */
+    private isPowerSetAnyway;
+    /**
      * Query the absolute volume level (0–99) for the zone.
      *
      * Concurrent callers for the same zone share one in-flight query so a poll
      * tick with multiple volume-preset accessories does not open N sockets.
      * Retries once on ConnectionError (same as power query).
      */
-    getVolume(zone?: number): Promise<number>;
+    getVolume(zone?: number, reason?: RefreshReason): Promise<number>;
     private readVolume;
     /**
      * Set the absolute volume level (0–99) for the zone.
@@ -271,7 +364,7 @@ export declare class ConcertClient {
      * Concurrent callers for the same zone share one in-flight query.
      * Retries once on ConnectionError (same as power / volume query).
      */
-    getSource(zone?: number): Promise<SourceId>;
+    getSource(zone?: number, reason?: RefreshReason): Promise<SourceId>;
     private readSource;
     /**
      * Select an input source for the zone (discrete RC5 source key).
@@ -299,6 +392,10 @@ export declare class ConcertClient {
      * apply the change. Only re-checks pause. Each query re-acquires the TCP lock
      * on its own, so the pauses do not block other traffic.
      *
+     * @param missingAck - Why the set is unconfirmed. Thrown when no check
+     *   confirms it, with `reached` as it is known by then.
+     * @throws {ClientClosedError} when Homebridge shuts down mid-check
+     * @throws {ConnectionError} when the state never matched
      * @throws {SupersededError} when a newer write replaces this one mid-check
      */
     private verifyAfterMissingAck;
@@ -332,7 +429,12 @@ export declare class ConcertClient {
     private dial;
     /** Attach the session's listeners. They stay for the life of the socket. */
     private bindSession;
-    /** Arm the response timer and write. Stale bytes from earlier traffic are dropped. */
+    /**
+     * Arm the response timer and write. Stale bytes from earlier traffic are dropped.
+     *
+     * @param reserveMs - Part of the budget to leave unused, for what comes after
+     *   an unanswered request
+     */
     private armAndWrite;
     /**
      * Write the request, and write it again on the same socket while no reply
@@ -348,6 +450,15 @@ export declare class ConcertClient {
      * @returns true when the exchange is complete and the caller should stop
      */
     private acceptFrame;
+    /** Pass on that a state frame nobody asked for says something new. */
+    private noteUnaskedState;
+    /**
+     * Remember what a state frame said.
+     *
+     * @returns true when it carries a state and differs from the last one for
+     *   that setting. A second answer to a request that was resent does not.
+     */
+    private rememberStateFrame;
     /** Give up on a stream that will never parse. Drops the socket either way. */
     private failOversized;
     /** Complete the exchange and leave the socket open for the next command. */
@@ -375,4 +486,12 @@ export declare class ConcertClient {
 }
 /** True when a set failure is likely due to wake / not-ready state. */
 export declare function isReceiverNotReadyError(error: unknown): boolean;
+/**
+ * True when a set failed but the receiver is there, so it may only be waking.
+ *
+ * This decides whether a HomeKit write may be answered before it is done. A
+ * receiver that never accepted a connection is not waking, and telling HomeKit
+ * the write worked would show a state that nothing is going to produce.
+ */
+export declare function isReceiverWaking(error: unknown): boolean;
 //# sourceMappingURL=client.d.ts.map

@@ -8,7 +8,11 @@
 import { EventEmitter } from 'node:events'
 import type net from 'node:net'
 
-import { ConcertClient, isReceiverNotReadyError } from '../../src/api/client'
+import {
+  ConcertClient,
+  isReceiverNotReadyError,
+  isReceiverWaking,
+} from '../../src/api/client'
 import {
   ClientClosedError,
   ConnectionError,
@@ -32,9 +36,13 @@ import {
 import {
   DEFAULT_CONTROL_PORT,
   DEFAULT_REQUEST_RESEND_MS,
+  DEFAULT_REQUEST_TIMEOUT_MS,
+  HOMEKIT_WRITE_BUDGET_MS,
   MAX_RESPONSE_BUFFER_BYTES,
+  POWER_CONFIRM_TIMEOUT_MS,
   POWER_STATE_TTL_MS,
   QUERY_BREAKER_FAILURE_THRESHOLD,
+  RECONNECT_RESERVE_MS,
   SET_SETTLE_MS,
   SET_VERIFY_ATTEMPTS,
   STATE_QUERY_RETRIES,
@@ -42,6 +50,7 @@ import {
   WAKE_RETRY_INTERVAL_MS,
   WAKE_RETRY_TIMEOUT_MS,
 } from '../../src/settings'
+import { FakeReceiver } from './fake-receiver'
 
 class FakeSocket extends EventEmitter {
   destroyed = false
@@ -333,6 +342,29 @@ describe('ConcertClient', () => {
     // The breaker is now open: further polls fail fast without touching the network.
     await expect(client.getPowerState()).rejects.toThrow(/pausing polls/)
     expect(createConnection).toHaveBeenCalledTimes(dialsBeforeBreaker)
+  })
+
+  it('pauses the re-reads that HomeKit sets off on their own, so that a poll still dials', async () => {
+    const createConnection = jest.fn(() => {
+      const socket = new FakeSocket()
+      queueMicrotask(() => socket.emit('error', new Error('connect EHOSTUNREACH')))
+      return socket as unknown as net.Socket
+    })
+    const client = new ConcertClient({
+      host: '192.0.2.10',
+      createConnection: createConnection as unknown as typeof net.createConnection,
+    })
+    for (let attempt = 0; attempt < QUERY_BREAKER_FAILURE_THRESHOLD; attempt++) {
+      await expect(client.getPowerState(1, 'post-set')).rejects.toBeInstanceOf(ConnectionError)
+    }
+    const dials = createConnection.mock.calls.length
+
+    await expect(client.getPowerState(1, 'post-set')).rejects.toMatchObject({ paused: true })
+    expect(createConnection).toHaveBeenCalledTimes(dials)
+    // The polls count toward the offline page, so none may be skipped for this.
+    await expect(client.getPowerState(1, 'poll')).rejects.toMatchObject({ paused: false })
+    expect(createConnection.mock.calls.length).toBeGreaterThan(dials)
+    client.close()
   })
 
   it('still allows sets while the breaker is open, and resumes polling after one works', async () => {
@@ -1637,5 +1669,526 @@ describe('ConcertClient reachability', () => {
     expect(error).toBeInstanceOf(ClientClosedError)
     expect(error).toBeInstanceOf(ConnectionError)
     expect(isReceiverNotReadyError(error)).toBe(false)
+  })
+})
+
+describe('ConcertClient on a receiver that may be gone', () => {
+  afterEach(() => {
+    jest.useRealTimers()
+  })
+
+  it('tells a silent receiver from one that never accepts a connection', async () => {
+    jest.useFakeTimers({ now: 0 })
+    const receiver = new FakeReceiver()
+    receiver.isSilent = true
+    const client = new ConcertClient({ host: '192.0.2.10', createConnection: receiver.createConnection })
+
+    const silent = client.setPower(true, 1, { timeoutMs: HOMEKIT_WRITE_BUDGET_MS }).catch((error: unknown) => error)
+    await advanceInSteps(HOMEKIT_WRITE_BUDGET_MS)
+    expect(isReceiverWaking(await silent)).toBe(true)
+
+    receiver.isReachable = false
+    const absent = client.setPower(true, 1, { timeoutMs: HOMEKIT_WRITE_BUDGET_MS }).catch((error: unknown) => error)
+    await advanceInSteps(HOMEKIT_WRITE_BUDGET_MS)
+    // A background retry may still try such a host, but no write may count on it.
+    expect(isReceiverNotReadyError(await absent)).toBe(true)
+    expect(isReceiverWaking(await absent)).toBe(false)
+    client.close()
+  })
+
+  it('says that the receiver is gone when an open connection goes silent and no new one is accepted', async () => {
+    jest.useFakeTimers({ now: 0 })
+    const receiver = new FakeReceiver()
+    const client = new ConcertClient({ host: '192.0.2.10', createConnection: receiver.createConnection })
+    await client.getPowerState(1)
+    receiver.isReachable = false
+
+    // Two writes at once: the second one is dialing while the first one wants
+    // to check, so the first one never gets to dial for itself.
+    const errors = Promise.all([
+      client.setPower(false, 1, { timeoutMs: HOMEKIT_WRITE_BUDGET_MS }).catch((error: unknown) => error),
+      client.setVolume(30, 1, { timeoutMs: HOMEKIT_WRITE_BUDGET_MS }).catch((error: unknown) => error),
+    ])
+    await advanceInSteps(HOMEKIT_WRITE_BUDGET_MS)
+    const [power, volume] = await errors
+    expect(power).toMatchObject({
+      message: '192.0.2.10:50000 stopped answering and did not accept a new connection',
+    })
+    expect(isReceiverWaking(power)).toBe(false)
+    expect(isReceiverWaking(volume)).toBe(false)
+    client.close()
+  })
+
+  it('keeps every write of a scene alive while a connected receiver stays silent', async () => {
+    jest.useFakeTimers({ now: 0 })
+    const receiver = new FakeReceiver()
+    const client = new ConcertClient({ host: '192.0.2.10', createConnection: receiver.createConnection })
+    await client.getPowerState(1)
+    receiver.isSilent = true
+
+    const errors = Promise.all([
+      client.setPower(true, 1, { timeoutMs: HOMEKIT_WRITE_BUDGET_MS }).catch((error: unknown) => error),
+      client.setVolume(30, 1, { timeoutMs: HOMEKIT_WRITE_BUDGET_MS }).catch((error: unknown) => error),
+    ])
+    await advanceInSteps(HOMEKIT_WRITE_BUDGET_MS)
+    for (const error of await errors) {
+      expect(isReceiverWaking(error)).toBe(true)
+    }
+    client.close()
+  })
+
+  it('reports why a connection failed, not that the time ran out while checking', async () => {
+    jest.useFakeTimers({ now: 0 })
+    const createConnection = jest.fn(() => {
+      const socket = new FakeSocket()
+      queueMicrotask(() => socket.emit('error', new Error('connect ECONNREFUSED')))
+      return socket as unknown as net.Socket
+    })
+    const client = new ConcertClient({
+      host: '192.0.2.10',
+      createConnection: createConnection as unknown as typeof net.createConnection,
+    })
+
+    const pending = client.setPower(true, 1, { timeoutMs: HOMEKIT_WRITE_BUDGET_MS }).catch((error: unknown) => error)
+    await advanceInSteps(3_000)
+    expect(await pending).toMatchObject({ message: expect.stringContaining('ECONNREFUSED') })
+    client.close()
+  })
+
+  it('reports a shutdown during the check after a missing ack as ClientClosedError', async () => {
+    jest.useFakeTimers({ now: 0 })
+    const receiver = new FakeReceiver()
+    const client = new ConcertClient({ host: '192.0.2.10', createConnection: receiver.createConnection })
+    await client.getPowerState(1)
+    receiver.isSilent = true
+
+    const pending = client.setPower(true, 1, { timeoutMs: HOMEKIT_WRITE_BUDGET_MS }).catch((error: unknown) => error)
+    await advanceInSteps(2_000)
+    client.close()
+    expect(await pending).toBeInstanceOf(ClientClosedError)
+  })
+
+  it('takes a rejection in the current state as a receiver that may be waking', () => {
+    expect(isReceiverWaking(new ProtocolError('refused', { answerCode: ANSWER_INVALID_STATE }))).toBe(true)
+    expect(isReceiverWaking(new ProtocolError('refused', { answerCode: 0x84 }))).toBe(false)
+  })
+
+  it('gives a short budget to the open connection instead of dropping it early', async () => {
+    jest.useFakeTimers({ now: 0 })
+    const receiver = new FakeReceiver()
+    const createConnection = jest.fn(receiver.createConnection)
+    const client = new ConcertClient({
+      host: '192.0.2.10',
+      createConnection: createConnection as unknown as typeof net.createConnection,
+    })
+    await client.getPowerState(1)
+    receiver.isSilent = true
+
+    const pending = client.setPower(true, 1, { timeoutMs: 2 * RECONNECT_RESERVE_MS - 1 })
+      .catch((error: unknown) => error)
+    await advanceInSteps(RECONNECT_RESERVE_MS + 500)
+    expect(createConnection).toHaveBeenCalledTimes(1)
+    await advanceInSteps(1_000)
+    await pending
+    client.close()
+  })
+
+  it('does not call a zone standby while a power-on may still be waking it', async () => {
+    jest.useFakeTimers({ now: 0 })
+    const receiver = new FakeReceiver()
+    const client = new ConcertClient({ host: '192.0.2.10', createConnection: receiver.createConnection })
+    expect(await client.isInStandby(1)).toBe(true)
+
+    await client.setPower(true, 1)
+    // It took the command, and the zone does not say so yet.
+    receiver.isOn = false
+    expect(await client.getPowerState(1)).toBe(false)
+    expect(await client.isInStandby(1)).toBe(false)
+    // Zone 2 has its own power, and nothing is waking it.
+    expect(await client.isInStandby(2)).toBe(true)
+
+    await jest.advanceTimersByTimeAsync(WAKE_RETRY_TIMEOUT_MS)
+    expect(await client.isInStandby(1)).toBe(true)
+    client.close()
+  })
+
+  it('stops waiting for a power-on once the zone was seen on and then in standby', async () => {
+    jest.useFakeTimers({ now: 0 })
+    const receiver = new FakeReceiver()
+    const client = new ConcertClient({ host: '192.0.2.10', createConnection: receiver.createConnection })
+    await client.setPower(true, 1)
+    expect(await client.getPowerState(1)).toBe(true)
+
+    // Turned off with the remote, well within the wake window.
+    receiver.isOn = false
+    expect(await client.isInStandby(1)).toBe(true)
+    client.close()
+  })
+
+  it('repeats a query however often it made room for a write', async () => {
+    jest.useFakeTimers({ now: 0 })
+    const receiver = new FakeReceiver()
+    receiver.isOn = true
+    receiver.isSilent = true
+    const client = new ConcertClient({ host: '192.0.2.10', createConnection: receiver.createConnection })
+
+    // This also confirms a power command, and then a failure takes the switch back.
+    const query = client.getPowerState(1).catch((error: unknown) => error)
+    for (let tap = 0; tap <= 1 + STATE_QUERY_RETRIES; tap++) {
+      const write = client.setVolume(30, 1, { timeoutMs: HOMEKIT_WRITE_BUDGET_MS }).catch((error: unknown) => error)
+      await advanceInSteps(HOMEKIT_WRITE_BUDGET_MS)
+      expect(isReceiverWaking(await write)).toBe(true)
+    }
+    receiver.isSilent = false
+    await advanceInSteps(DEFAULT_REQUEST_RESEND_MS)
+    expect(await query).toBe(true)
+    client.close()
+  })
+
+  it('waits for a connection whose first packet was lost', async () => {
+    jest.useFakeTimers({ now: 0 })
+    const receiver = new FakeReceiver()
+    receiver.isOn = true
+    const client = new ConcertClient({ host: '192.0.2.10', createConnection: receiver.createConnection })
+    await client.getPowerState(1)
+    // The open connection leads nowhere, and the system sends a lost first
+    // packet of the new one again after a second.
+    receiver.reboot()
+    receiver.acceptMs = 1_050
+
+    const errors = Promise.all([
+      client.setPower(true, 1, { timeoutMs: HOMEKIT_WRITE_BUDGET_MS }).catch((error: unknown) => error),
+      client.setVolume(30, 1, { timeoutMs: HOMEKIT_WRITE_BUDGET_MS }).catch((error: unknown) => error),
+    ])
+    await advanceInSteps(HOMEKIT_WRITE_BUDGET_MS)
+    expect(await errors).toEqual([undefined, undefined])
+    expect(receiver.appliedVolumes).toEqual([30])
+    client.close()
+  })
+
+  it('keeps a write alive when the other write of its scene has just dropped the new connection', async () => {
+    jest.useFakeTimers({ now: 0 })
+    const receiver = new FakeReceiver()
+    const client = new ConcertClient({ host: '192.0.2.10', createConnection: receiver.createConnection })
+    await client.getPowerState(1)
+    receiver.isSilent = true
+    receiver.acceptMs = 5
+
+    // The volume gives up first, and takes the connection it dialed with it.
+    // The power write has one millisecond left, too short to dial another.
+    const errors = Promise.all([
+      client.setPower(true, 1, { timeoutMs: HOMEKIT_WRITE_BUDGET_MS }).catch((error: unknown) => error),
+      client.setVolume(30, 1, { timeoutMs: HOMEKIT_WRITE_BUDGET_MS - 1 }).catch((error: unknown) => error),
+    ])
+    await advanceInSteps(HOMEKIT_WRITE_BUDGET_MS + 50)
+    for (const error of await errors) {
+      expect(isReceiverWaking(error)).toBe(true)
+    }
+    client.close()
+  })
+
+  it.each([10, 900])('keeps a write alive that has only %i ms left to connect after another one gave up', async (leftMs) => {
+    jest.useFakeTimers({ now: 0 })
+    const receiver = new FakeReceiver()
+    const client = new ConcertClient({ host: '192.0.2.10', createConnection: receiver.createConnection })
+    await client.getPowerState(1)
+    receiver.isSilent = true
+    // The first packet of the next connection is lost.
+    receiver.acceptMs = 1_050
+
+    const power = client.setPower(true, 1, { timeoutMs: 60_000, intent: client.beginWrite('power', 1) })
+      .catch((error: unknown) => error)
+    await advanceInSteps(DEFAULT_REQUEST_TIMEOUT_MS - HOMEKIT_WRITE_BUDGET_MS + leftMs, 10)
+    const volume = client.setVolume(30, 1, { timeoutMs: HOMEKIT_WRITE_BUDGET_MS, intent: client.beginWrite('volume', 1) })
+      .catch((error: unknown) => error)
+    // The dial runs on past the budget, until it has decided.
+    await advanceInSteps(HOMEKIT_WRITE_BUDGET_MS + RECONNECT_RESERVE_MS, 10)
+    expect(isReceiverWaking(await volume)).toBe(true)
+    client.close()
+    await power
+  })
+
+  it('calls the receiver gone after a dial that nothing accepted, also when a write cut it short', async () => {
+    jest.useFakeTimers({ now: 0 })
+    const receiver = new FakeReceiver()
+    const client = new ConcertClient({ host: '192.0.2.10', createConnection: receiver.createConnection })
+    await client.getPowerState(1)
+    receiver.isReachable = false
+
+    const polls = [client.getPowerState(1), client.getVolume(1)].map((poll) => poll.catch(() => undefined))
+    const power = client.setPower(true, 1, { timeoutMs: HOMEKIT_WRITE_BUDGET_MS, intent: client.beginWrite('power', 1) })
+      .catch((error: unknown) => error)
+    await advanceInSteps(700)
+    // Interrupts the second poll while it dials, and leaves the power write too
+    // little time for a dial of its own.
+    const volume = client.setVolume(30, 1, { timeoutMs: HOMEKIT_WRITE_BUDGET_MS, intent: client.beginWrite('volume', 1) })
+      .catch((error: unknown) => error)
+    await advanceInSteps(HOMEKIT_WRITE_BUDGET_MS)
+    expect(isReceiverWaking(await power)).toBe(false)
+    expect(isReceiverWaking(await volume)).toBe(false)
+    client.close()
+    await Promise.all(polls)
+  })
+
+  it('retries a command that was never sent when the receiver answers right after', async () => {
+    jest.useFakeTimers({ now: 0 })
+    const receiver = new FakeReceiver()
+    receiver.isOn = true
+    let dials = 0
+    const createConnection = (() => {
+      dials += 1
+      if (dials > 1) {
+        return receiver.createConnection({ port: 50_000 })
+      }
+      const socket = new FakeSocket()
+      queueMicrotask(() => socket.emit('error', Object.assign(new Error('read ECONNRESET'), { code: 'ECONNRESET' })))
+      return socket as unknown as net.Socket
+    }) as unknown as typeof net.createConnection
+    const client = new ConcertClient({ host: '192.0.2.10', createConnection })
+
+    const pending = client.setVolume(30, 1, { timeoutMs: HOMEKIT_WRITE_BUDGET_MS }).catch((error: unknown) => error)
+    await advanceInSteps(HOMEKIT_WRITE_BUDGET_MS)
+    expect(isReceiverWaking(await pending)).toBe(true)
+    client.close()
+  })
+
+  it('calls the receiver gone when Homebridge was held up just before it dialed again', async () => {
+    jest.useFakeTimers({ now: 0 })
+    const receiver = new FakeReceiver()
+    const client = new ConcertClient({ host: '192.0.2.10', createConnection: receiver.createConnection })
+    await client.getPowerState(1)
+    receiver.isReachable = false
+
+    const errors = Promise.all([
+      client.setPower(false, 1, { timeoutMs: HOMEKIT_WRITE_BUDGET_MS }).catch((error: unknown) => error),
+      client.setVolume(30, 1, { timeoutMs: HOMEKIT_WRITE_BUDGET_MS }).catch((error: unknown) => error),
+    ])
+    await advanceInSteps(HOMEKIT_WRITE_BUDGET_MS - RECONNECT_RESERVE_MS - 100)
+    // The clock moves on and no timer runs, so the budget leaves the new dial
+    // less than it needs to decide.
+    jest.setSystemTime(Date.now() + 400)
+    await advanceInSteps(2 * RECONNECT_RESERVE_MS)
+    for (const error of await errors) {
+      expect(isReceiverWaking(error)).toBe(false)
+    }
+    client.close()
+  })
+
+  it('calls the receiver gone soon after a power-on, once the zone was seen on', async () => {
+    jest.useFakeTimers({ now: 0 })
+    const receiver = new FakeReceiver()
+    const client = new ConcertClient({ host: '192.0.2.10', createConnection: receiver.createConnection })
+    await client.setPower(true, 1)
+    expect(await client.getPowerState(1)).toBe(true)
+    receiver.isReachable = false
+
+    const pending = client.setVolume(30, 1, { timeoutMs: HOMEKIT_WRITE_BUDGET_MS }).catch((error: unknown) => error)
+    await advanceInSteps(HOMEKIT_WRITE_BUDGET_MS)
+    expect(isReceiverWaking(await pending)).toBe(false)
+    client.close()
+  })
+
+  it('still counts the zone as booting after a second power-on that failed', async () => {
+    jest.useFakeTimers({ now: 0 })
+    const receiver = new FakeReceiver()
+    const client = new ConcertClient({ host: '192.0.2.10', createConnection: receiver.createConnection })
+    await client.setPower(true, 1)
+    // It took the power-on, and accepts nothing for a while as it boots.
+    receiver.isReachable = false
+
+    for (const write of [
+      () => client.setPower(true, 1, { timeoutMs: HOMEKIT_WRITE_BUDGET_MS }),
+      () => client.setVolume(30, 1, { timeoutMs: HOMEKIT_WRITE_BUDGET_MS }),
+    ]) {
+      const pending = write().catch((error: unknown) => error)
+      await advanceInSteps(HOMEKIT_WRITE_BUDGET_MS)
+      expect(isReceiverWaking(await pending)).toBe(true)
+    }
+    client.close()
+  })
+})
+
+describe('ConcertClient on a power command that is refused', () => {
+  /** A connected client whose receiver refuses power commands from now on. */
+  async function refusing(isOn: boolean): Promise<ConcertClient> {
+    jest.useFakeTimers({ now: 0 })
+    const receiver = new FakeReceiver()
+    receiver.isOn = isOn
+    receiver.refusesPower = true
+    const client = new ConcertClient({ host: '192.0.2.10', createConnection: receiver.createConnection })
+    await client.getPowerState(1)
+    return client
+  }
+
+  afterEach(() => {
+    jest.useRealTimers()
+  })
+
+  it('takes a second power-on as done when the zone is already on', async () => {
+    const client = await refusing(true)
+    await expect(client.setPower(true, 1, { timeoutMs: HOMEKIT_WRITE_BUDGET_MS })).resolves.toBeUndefined()
+    client.close()
+  })
+
+  it('passes the refusal on when the zone is not as asked', async () => {
+    const client = await refusing(false)
+    await expect(client.setPower(true, 1, { timeoutMs: HOMEKIT_WRITE_BUDGET_MS })).rejects.toBeInstanceOf(ProtocolError)
+    client.close()
+  })
+
+  it('leaves it to be confirmed when the power query is refused as well', async () => {
+    jest.useFakeTimers({ now: 0 })
+    const receiver = new FakeReceiver()
+    receiver.isRefusing = true
+    const client = new ConcertClient({ host: '192.0.2.10', createConnection: receiver.createConnection })
+    const error = await client.setPower(true, 1, { timeoutMs: HOMEKIT_WRITE_BUDGET_MS })
+      .catch((reason: unknown) => reason)
+    expect(error).toBeInstanceOf(ConnectionError)
+    expect(isReceiverWaking(error)).toBe(true)
+    client.close()
+  })
+
+  it('sends the command again until the booting zone takes it', async () => {
+    jest.useFakeTimers({ now: 0 })
+    const receiver = new FakeReceiver()
+    receiver.isOn = true
+    receiver.isRefusing = true
+    const client = new ConcertClient({ host: '192.0.2.10', createConnection: receiver.createConnection })
+    let isDone = false
+    const confirm = client.setPower(false, 1, { timeoutMs: POWER_CONFIRM_TIMEOUT_MS }).then(() => {
+      isDone = true
+    })
+    await advanceInSteps(15_000)
+    expect(isDone).toBe(false)
+
+    receiver.isRefusing = false
+    await advanceInSteps(WAKE_RETRY_INTERVAL_MS)
+    await confirm
+    expect(receiver.isOn).toBe(false)
+    client.close()
+  })
+
+  it('gives up on a zone that refuses for the whole wake window', async () => {
+    jest.useFakeTimers({ now: 0 })
+    const receiver = new FakeReceiver()
+    receiver.isRefusing = true
+    const client = new ConcertClient({ host: '192.0.2.10', createConnection: receiver.createConnection })
+    const confirm = client.setPower(true, 1, { timeoutMs: POWER_CONFIRM_TIMEOUT_MS }).catch((error: unknown) => error)
+    await advanceInSteps(POWER_CONFIRM_TIMEOUT_MS)
+    expect(await confirm).toBeInstanceOf(ConnectionError)
+    client.close()
+  })
+
+  it('does not send the command again once a newer tap has replaced it', async () => {
+    jest.useFakeTimers({ now: 0 })
+    const receiver = new FakeReceiver()
+    receiver.isRefusing = true
+    const client = new ConcertClient({ host: '192.0.2.10', createConnection: receiver.createConnection })
+    const confirm = client.setPower(true, 1, {
+      timeoutMs: POWER_CONFIRM_TIMEOUT_MS,
+      intent: client.beginWrite('power', 1),
+    }).catch((error: unknown) => error)
+    await advanceInSteps(WAKE_RETRY_INTERVAL_MS / 2)
+    client.beginWrite('power', 1)
+    receiver.isRefusing = false
+    await advanceInSteps(WAKE_RETRY_INTERVAL_MS)
+    expect(await confirm).toBeInstanceOf(SupersededError)
+    expect(receiver.isOn).toBe(false)
+    client.close()
+  })
+
+  it('leaves it to be confirmed when the power query gets no answer', async () => {
+    jest.useFakeTimers({ now: 0 })
+    // Answers the command, and nothing after it.
+    const { createConnection } = createScriptedConnection([
+      Buffer.from([0x21, 0x01, COMMAND_RC5, ANSWER_INVALID_STATE, 0x00, 0x0d]),
+    ])
+    const client = new ConcertClient({
+      host: '192.0.2.10',
+      createConnection: createConnection as unknown as typeof net.createConnection,
+    })
+    const pending = client.setPower(true, 1, { timeoutMs: HOMEKIT_WRITE_BUDGET_MS }).catch((error: unknown) => error)
+    await advanceInSteps(HOMEKIT_WRITE_BUDGET_MS)
+    const error = await pending
+    expect(error).toBeInstanceOf(ConnectionError)
+    expect(isReceiverWaking(error)).toBe(true)
+    client.close()
+  })
+})
+
+describe('ConcertClient on a change made at the receiver', () => {
+  const PVR = 0x05
+
+  /** A client that has read the input once, and how often it reported a change. */
+  async function connected(): Promise<{ client: ConcertClient, receiver: FakeReceiver, onAnnounced: jest.Mock }> {
+    const receiver = new FakeReceiver()
+    receiver.isOn = true
+    const onAnnounced = jest.fn()
+    const client = new ConcertClient({
+      host: '192.0.2.10',
+      createConnection: receiver.createConnection,
+      onAnnounced,
+    })
+    await client.getSource(1)
+    return { client, receiver, onAnnounced }
+  }
+
+  it('reports it when the receiver announces another input', async () => {
+    const { client, receiver, onAnnounced } = await connected()
+    expect(onAnnounced).not.toHaveBeenCalled()
+
+    receiver.announce(COMMAND_SOURCE, PVR)
+    expect(onAnnounced).toHaveBeenCalledTimes(1)
+    client.close()
+  })
+
+  it('stays quiet about a frame that repeats what was already read, such as a second answer', async () => {
+    const { client, receiver, onAnnounced } = await connected()
+    receiver.announce(COMMAND_SOURCE, receiver.source)
+    receiver.announce(COMMAND_SOURCE, PVR)
+    receiver.announce(COMMAND_SOURCE, PVR)
+    expect(onAnnounced).toHaveBeenCalledTimes(1)
+    client.close()
+  })
+
+  it('may be read at once although the re-reads were paused, because the receiver is there', async () => {
+    jest.useFakeTimers({ now: 0 })
+    const { client, receiver } = await connected()
+    receiver.isSilent = true
+    const failures = Array.from({ length: QUERY_BREAKER_FAILURE_THRESHOLD }, () => (
+      client.getPowerState(1, 'post-set').catch((error: unknown) => error)
+    ))
+    await advanceInSteps(2 * QUERY_BREAKER_FAILURE_THRESHOLD * (DEFAULT_REQUEST_TIMEOUT_MS + STATE_QUERY_RETRY_MS))
+    await Promise.all(failures)
+    await expect(client.getPowerState(1, 'post-set')).rejects.toMatchObject({ paused: true })
+
+    // A command that is still unanswered has a connection open.
+    const power = client.setPower(true, 1)
+    await advanceInSteps(100)
+    receiver.announce(COMMAND_SOURCE, PVR)
+    const read = client.getPowerState(1, 'post-set').catch((error: unknown) => error)
+    receiver.isSilent = false
+    await advanceInSteps(DEFAULT_REQUEST_RESEND_MS)
+    await power
+    expect(await read).toBe(true)
+    client.close()
+    jest.useRealTimers()
+  })
+
+  it('stays quiet about a rejection and about a remote-key echo, which carry no state', async () => {
+    const { client, receiver, onAnnounced } = await connected()
+    receiver.announce(COMMAND_SOURCE, PVR, ANSWER_INVALID_STATE)
+    receiver.announce(COMMAND_RC5, 0x10)
+    expect(onAnnounced).not.toHaveBeenCalled()
+    client.close()
+  })
+
+  it('reports one that arrives while another answer is awaited, and still takes that answer', async () => {
+    const { client, receiver, onAnnounced } = await connected()
+    const volume = client.getVolume(1)
+    receiver.announce(COMMAND_SOURCE, PVR)
+    await expect(volume).resolves.toBe(receiver.volume)
+    expect(onAnnounced).toHaveBeenCalledTimes(1)
+    client.close()
   })
 })
