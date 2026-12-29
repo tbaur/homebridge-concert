@@ -26,6 +26,9 @@ export declare class PowerAccessory extends SwitchAccessory {
      * confirming that takes a settle plus one or more state queries — far longer
      * than HomeKit will wait. Acknowledge the write and confirm out of band.
      *
+     * Only a connected receiver that stayed silent gets that. One that could not
+     * be reached, or that answered with a rejection, fails the write.
+     *
      * @returns whether the new power state is confirmed
      */
     private attemptPower;

@@ -18,7 +18,7 @@ import type ConcertPlatform from '../platform'
 /**
  * Exposes an input source as a HomeKit Switch:
  * On → current source equals the target; set On → select that source.
- * Set Off is a no-op (Off only means "not on this input").
+ * Set Off leaves the input alone (Off only means "not on this input").
  */
 export class SourcePresetAccessory extends PresetSwitchAccessory {
   private readonly targetSource: SourceId
@@ -63,6 +63,10 @@ export class SourcePresetAccessory extends PresetSwitchAccessory {
   protected async applyPresetWhenReady(intent: WriteIntent): Promise<void> {
     // Retries politely while the XR finishes waking so Shortcuts need no Wait.
     await this.client.setSourceWhenReady(this.targetSource, this.zone, { intent })
+  }
+
+  protected async confirmStandby(timeoutMs: number): Promise<boolean> {
+    return this.client.isInStandby(this.zone, { timeoutMs })
   }
 
   protected async observeState(): Promise<StateObservation> {

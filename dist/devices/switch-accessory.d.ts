@@ -29,12 +29,10 @@ export declare abstract class SwitchAccessory implements RefreshableAccessory {
     /** Validated cache context; subclasses read their own fields from it. */
     protected readonly context: AccessoryContext;
     protected readonly zone: number;
-    /** Cached value served to HomeKit gets. */
+    /** Cached value served to HomeKit gets. Means nothing until {@link hasObservedState}. */
     protected isOn: boolean;
     /** False until a query or set has revealed the receiver's real state. */
     private hasObservedState;
-    /** When {@link isOn} was last confirmed against the receiver. */
-    private stateConfirmedAt;
     /** Consecutive failed polls; state becomes unknown once it reaches the limit. */
     private consecutivePollFailures;
     /** When the current failure streak was last reported at warn level. */
@@ -86,13 +84,6 @@ export declare abstract class SwitchAccessory implements RefreshableAccessory {
     /** Remember confirmed state so HomeKit gets stop reporting "No Response". */
     protected recordState(on: boolean): void;
     /**
-     * True when the cached value is recent enough to act on without re-reading.
-     *
-     * Anything older may have been changed at the front panel or by a remote
-     * since the last poll.
-     */
-    protected isStateFresh(): boolean;
-    /**
      * Run a HomeKit-initiated write with set/poll race protection.
      *
      * `apply` returns whether the change is confirmed applied; returning `false`
@@ -102,15 +93,28 @@ export declare abstract class SwitchAccessory implements RefreshableAccessory {
      */
     protected runTrackedSet(apply: () => Promise<boolean>, onApplied: () => void): Promise<void>;
     /**
-     * Correct the characteristic to the value the receiver actually holds, for a
-     * write we chose not to act on.
+     * Put back the last value read from the receiver, for a write that did not
+     * take effect, or No Response when nothing has been read.
+     *
+     * {@link isOn} starts out false and keeps its value through an outage, so
+     * pushing it without a reading would tell HomeKit about an Off that nobody
+     * saw, or an On from before the receiver went away.
      *
      * Deferred to the next macrotask on purpose: HAP assigns the *written* value
      * to the characteristic after the set handler resolves, so anything pushed
-     * synchronously from inside `onSet` is overwritten and the Home app keeps
-     * showing the value the user tapped.
+     * before that is overwritten and the Home app keeps showing the value the
+     * user tapped. The value is read then too, in case a newer write has landed.
      */
-    protected snapCharacteristic(on: boolean): void;
+    protected restoreCharacteristic(): void;
+    /**
+     * Refuse a write that sends nothing while the receiver's state is unknown.
+     *
+     * Accepting it would turn a switch that reads No Response into a plain Off.
+     *
+     * @throws a HAP status when no state has been read
+     */
+    protected assertObserved(): void;
+    private notObservedError;
     /** Push confirmed state to HomeKit immediately (poll path, no HAP write pending). */
     protected pushCharacteristic(on: boolean): void;
     /** True while a set that outlived its HomeKit write is still running. */
@@ -123,12 +127,21 @@ export declare abstract class SwitchAccessory implements RefreshableAccessory {
      */
     protected get pendingBackgroundSet(): Promise<void> | undefined;
     /**
+     * Stop answering reads with the value a background set was going to produce.
+     *
+     * For a set that the user took back. It may need a moment to notice, and a
+     * read in that moment must not flip the tile On again.
+     */
+    protected forgetPendingTarget(): void;
+    /**
      * Finish a set that cannot complete inside HAP's write budget.
      *
      * HAP abandons a write handler after {@link HOMEKIT_WRITE_BUDGET_MS} plus its
      * own grace period and discards whatever the handler eventually returns, so a
      * receiver that needs ~20s to wake can never be waited out inside the write.
      * The write is acknowledged and the real outcome pushed to HomeKit when known.
+     * So this is only for a receiver that is known to be there: for any other
+     * failure the write has to throw, or HomeKit reports a success that never was.
      *
      * @param target - The On value the set will produce, reported to HomeKit
      *   reads until the set finishes

@@ -1,0 +1,94 @@
+/**
+ * Copyright (c) 2026 tbaur
+ *
+ * Licensed under the Apache License, Version 2.0
+ * See LICENSE file for full license text
+ *
+ * A receiver behind a fake socket, for tests that run a real ConcertClient.
+ */
+
+import { EventEmitter } from 'node:events'
+import type net from 'node:net'
+
+import {
+  ANSWER_INVALID_STATE,
+  ANSWER_OK,
+  COMMAND_POWER,
+  COMMAND_RC5,
+  COMMAND_VOLUME,
+  RC5_POWER_OFF,
+  RC5_POWER_ON,
+  VOLUME_QUERY,
+} from '../../src/api/protocol'
+
+/**
+ * Run `event` after the current call, as a socket does. Not `queueMicrotask`,
+ * which fake timers hold back until the test advances them.
+ */
+function deliver(event: () => void): void {
+  void Promise.resolve().then(event)
+}
+
+/** The settings and faults a test can change while the client is connected. */
+export class FakeReceiver {
+  isOn = false
+  volume = 10
+  /** False once it has lost power: dials never complete and open sockets go silent. */
+  isReachable = true
+  /** True while it takes connections but answers nothing. */
+  isSilent = false
+  /** False for a receiver that applies a power command without echoing it. */
+  echoesPower = true
+  /** Epoch ms from which a powered zone accepts volume commands. */
+  readyAt = 0
+  /** Volume levels that reached the receiver and were applied, in order. */
+  readonly appliedVolumes: number[] = []
+
+  readonly createConnection = (() => {
+    const socket = Object.assign(new EventEmitter(), {
+      write: (data: Buffer, callback?: (error?: Error | null) => void) => {
+        callback?.(null)
+        const reply = this.isReachable ? this.handle(data) : undefined
+        if (reply !== undefined) {
+          deliver(() => socket.emit('data', reply))
+        }
+        return true
+      },
+      destroy: () => undefined,
+    })
+    if (this.isReachable) {
+      deliver(() => socket.emit('connect'))
+    }
+    return socket as unknown as net.Socket
+  }) as unknown as typeof net.createConnection
+
+  /** Apply a request and build the reply, or `undefined` when none is sent. */
+  private handle(request: Buffer): Buffer | undefined {
+    const [, zone, command] = request
+    const frame = (answer: number, ...data: number[]): Buffer | undefined => (this.isSilent
+      ? undefined
+      : Buffer.from([0x21, zone, command, answer, data.length, ...data, 0x0d]))
+
+    if (command === COMMAND_RC5) {
+      const [system, key] = [request[4], request[5]]
+      if (key === RC5_POWER_ON || key === RC5_POWER_OFF) {
+        this.isOn = key === RC5_POWER_ON
+        return this.echoesPower ? frame(ANSWER_OK, system, key) : undefined
+      }
+    }
+    if (command === COMMAND_POWER) {
+      return frame(ANSWER_OK, this.isOn ? 1 : 0)
+    }
+    if (command === COMMAND_VOLUME) {
+      if (!this.isOn || Date.now() < this.readyAt) {
+        return frame(ANSWER_INVALID_STATE)
+      }
+      if (request[4] !== VOLUME_QUERY) {
+        this.volume = request[4]
+        this.appliedVolumes.push(this.volume)
+      }
+      return frame(ANSWER_OK, this.volume)
+    }
+    return undefined
+  }
+}

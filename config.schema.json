@@ -48,7 +48,7 @@
               "type": "string",
               "default": "power",
               "enum": ["power", "volumePreset", "sourcePreset"],
-              "description": "power turns the zone on, or puts it into standby. volumePreset is On when the zone is at the configured volume step; turning it On sets that step, and turning it Off leaves the volume alone. sourcePreset is On when the zone is on the configured input; turning it On selects that input, and turning it Off leaves the input alone."
+              "description": "power turns the zone on, or puts it into standby. volumePreset is On when the zone is at the configured volume step; turning it On sets that step, and turning it Off leaves the volume alone. sourcePreset is On when the zone is on the configured input; turning it On selects that input, and turning it Off leaves the input alone. Turning a preset On fails while the zone is in standby, so turn the power on first."
             },
             "name": {
               "title": "HomeKit Name",

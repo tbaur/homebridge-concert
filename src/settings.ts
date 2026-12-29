@@ -129,13 +129,6 @@ export const QUERY_BREAKER_BASE_COOLDOWN_MS = 30_000
 export const QUERY_BREAKER_MAX_COOLDOWN_MS = 600_000
 
 /**
- * How long a polled reading may be trusted when deciding to skip a HomeKit
- * write because the zone already matches. Beyond this the receiver may have
- * been changed at the front panel, so the write is applied rather than dropped.
- */
-export const STATE_FRESHNESS_MS = 5_000
-
-/**
  * Consecutive poll failures before an accessory stops asserting its last known
  * value and reports HomeKit "No Response". Short streaks keep the old value so
  * a single timeout does not make the switch flicker.
@@ -169,6 +162,18 @@ export const POLL_FAILURE_REWARN_MS = 3_600_000
 export const HOMEKIT_WRITE_BUDGET_MS = 2_500
 
 /**
+ * Part of a write's budget kept back to connect again when the open connection
+ * stays silent.
+ *
+ * A receiver that lost power leaves the connection open, and its silence looks
+ * the same as that of a receiver that is busy waking. A new connection tells
+ * them apart: only a receiver that is there accepts one. A LAN connect takes
+ * milliseconds, and the wait that remains still covers one resend
+ * ({@link DEFAULT_REQUEST_RESEND_MS}).
+ */
+export const RECONNECT_RESERVE_MS = 1_000
+
+/**
  * Overall budget for a power set, including post-ack verification.
  *
  * Unbounded, the write plus two verification rounds can run for ~52s — long
@@ -186,7 +191,8 @@ export const POWER_SET_TIMEOUT_MS = HOMEKIT_WRITE_BUDGET_MS
 export const POWER_STATE_TTL_MS = 5 * 60_000
 
 /**
- * Wake-retry window shared by volume and source sets.
+ * Wake-retry window shared by volume and source sets, and how long after a
+ * power-on a zone still counts as waking.
  *
  * Cold boot often reports power On before volume or input changes are accepted
  * (`0x85` / timeouts), so a HomeKit write retries politely rather than failing.

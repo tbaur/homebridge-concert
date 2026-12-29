@@ -186,6 +186,8 @@ export default class ConcertPlatform implements DynamicPlatformPlugin {
         this.log.error('Plugin is inactive. Resolve the error above and restart Homebridge.')
         this.disabled = true
         this.stopPolling()
+        // Setup may have stopped before any handler was attached.
+        this.markAllUnavailable()
       }
     })
 
@@ -231,8 +233,19 @@ export default class ConcertPlatform implements DynamicPlatformPlugin {
       `${this.accessories.length} cached accessory(ies) will report No Response `
       + 'until the configuration is corrected.',
     )
+    this.markAllUnavailable()
+  }
+
+  /** Make every known accessory read as "No Response". One that fails does not stop the rest. */
+  private markAllUnavailable(): void {
     for (const accessory of this.accessories) {
-      this.markAccessoryUnavailable(accessory)
+      try {
+        this.markAccessoryUnavailable(accessory)
+      } catch (error) {
+        this.log.error(
+          `Could not mark "${forLog(accessory.displayName)}" as unavailable: ${describeError(error)}`,
+        )
+      }
     }
   }
 

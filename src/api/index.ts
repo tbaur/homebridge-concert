@@ -9,7 +9,7 @@
  * by the few places that build or parse frames.
  */
 
-export { ConcertClient, isReceiverNotReadyError } from './client'
+export { ConcertClient, assertCurrent, isReceiverWaking } from './client'
 export type {
   ConcertClientOptions,
   SetOptions,

@@ -8,7 +8,7 @@
  * device handlers. Protocol internals are imported from `./protocol` directly
  * by the few places that build or parse frames.
  */
-export { ConcertClient, isReceiverNotReadyError } from './client';
+export { ConcertClient, assertCurrent, isReceiverWaking } from './client';
 export type { ConcertClientOptions, SetOptions, WhenReadyOptions, WriteIntent, WriteKind, } from './client';
 export { resolveSourceDefinition } from './protocol';
 export type { ProtocolResponse, SourceDefinition, SourceId } from './protocol';

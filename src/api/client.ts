@@ -13,6 +13,10 @@
  * the whole request timeout, and the next command dials. Commands are
  * serialized so two requests are never in flight together.
  *
+ * A set that fails says whether the receiver was there (`reached` on
+ * {@link ConnectionError}), so a caller can tell a receiver that is still
+ * waking from one that is gone.
+ *
  * Every HomeKit write carries a {@link WriteIntent}. A newer write of the same
  * kind on the same zone makes the older one stale, and a stale write is never
  * sent again, so a background retry cannot land after the user's later choice.
@@ -32,6 +36,7 @@ import {
   QUERY_BREAKER_BASE_COOLDOWN_MS,
   QUERY_BREAKER_FAILURE_THRESHOLD,
   QUERY_BREAKER_MAX_COOLDOWN_MS,
+  RECONNECT_RESERVE_MS,
   SET_SETTLE_MS,
   SET_VERIFY_ATTEMPTS,
   STATE_QUERY_RETRIES,
@@ -160,6 +165,15 @@ interface SendOptions {
   intent?: WriteIntent
 }
 
+/** The newest HomeKit power-on of a zone, and how far it got. */
+interface PowerOnRecord {
+  startedAt: number
+  /** True once the command has been written to a connection. */
+  sent: boolean
+  /** True once the receiver has acknowledged it or reported the zone on. */
+  confirmed: boolean
+}
+
 /** One set, and how to confirm it when its acknowledgement goes missing. */
 interface VerifiedSet<T> {
   /** Subject of debug lines, e.g. `Power on`, `Volume 40`, `Source CD`. */
@@ -178,8 +192,12 @@ interface VerifiedSet<T> {
   intent?: WriteIntent
 }
 
-/** Stop a write that a newer one has replaced. */
-function assertCurrent(intent: WriteIntent | undefined, label: string): void {
+/**
+ * Stop a write that a newer one has replaced.
+ *
+ * @throws {SupersededError} when `intent` is no longer the newest write
+ */
+export function assertCurrent(intent: WriteIntent | undefined, label: string): void {
   if (intent !== undefined && !intent.isCurrent()) {
     throw new SupersededError(`${label} was replaced by a newer write`)
   }
@@ -241,6 +259,8 @@ interface PendingExchange {
 interface ControlSession {
   socket: net.Socket
   buffer: Buffer
+  /** True once the receiver has accepted the connection. */
+  connected: boolean
   dropped: boolean
   pending?: PendingExchange
   onConnect?: () => void
@@ -275,6 +295,8 @@ export class ConcertClient {
   private readonly inFlightAborts = new Set<(reason: Error) => void>()
   /** Open control connection. Absent after a timeout, error, or peer close. */
   private session?: ControlSession
+  /** The newest HomeKit power-on per zone. Absent once it failed or standby replaced it. */
+  private readonly powerOnByZone = new Map<number, PowerOnRecord>()
   /** Aborts pending retry sleeps and in-flight requests on shutdown. */
   private readonly shutdown = new AbortController()
   private isClosed = false
@@ -336,6 +358,54 @@ export class ConcertClient {
 
   private rememberPowerState(zone: number, on: boolean): void {
     this.lastPowerByZone.set(zone, { on, seenAt: Date.now() })
+  }
+
+  /** True when a HomeKit power-on is pending, or finished so recently that the zone may still be booting. */
+  private isWaking(zone: number): boolean {
+    const powerOn = this.powerOnByZone.get(zone)
+    return powerOn !== undefined && Date.now() - powerOn.startedAt < WAKE_RETRY_TIMEOUT_MS
+  }
+
+  /**
+   * True when the zone is in standby and no HomeKit power-on is waking it.
+   *
+   * A preset asks this after the receiver refused it, because a zone in standby
+   * and a zone that is still booting refuse a command in the same way. The
+   * receiver is asked again rather than trusting the last poll, which may be
+   * older than someone's use of the remote.
+   */
+  async isInStandby(zone?: number, options?: SetOptions): Promise<boolean> {
+    const resolvedZone = this.resolveZone(zone)
+    if (this.isWaking(resolvedZone)) {
+      return false
+    }
+    try {
+      await this.readPowerState(resolvedZone, deadlineFrom(options))
+    } catch (error) {
+      this.log.debug?.(
+        `Zone ${resolvedZone} standby check failed (${describeError(error)}); `
+        + 'using the last known power state',
+      )
+    }
+    // Checked again: a power-on may have arrived while the query was out.
+    return !this.isWaking(resolvedZone) && this.getLastPowerState(resolvedZone) === false
+  }
+
+  /**
+   * True when the receiver is known to be there because it took a power-on.
+   *
+   * For a command that could not be delivered while the zone boots. Polls that
+   * the booting receiver leaves unanswered can hold the lock for a whole write,
+   * and a connection may need more than one try. A power-on that is not
+   * confirmed counts only while the connection it was sent on is open. One that
+   * is still waiting for its turn proves nothing.
+   */
+  private isBooting(zone: number): boolean {
+    const powerOn = this.powerOnByZone.get(zone)
+    if (powerOn === undefined || !this.isWaking(zone)) {
+      return false
+    }
+    return powerOn.confirmed || (powerOn.sent && this.session?.connected === true)
   }
 
   /**
@@ -502,15 +572,19 @@ export class ConcertClient {
    * write queued behind slow polls of a waking receiver blocks far past its
    * budget, and HAP reports the plugin as slowing down Homebridge.
    */
-  private withExclusive<T>(fn: () => Promise<T>, deadline?: Deadline): Promise<T> {
+  private withExclusive<T>(
+    zone: number,
+    fn: () => Promise<T>,
+    deadline?: Deadline,
+  ): Promise<T> {
     const turn = this.sendQueue
-    const run = this.waitForTurn(turn, deadline).then(fn)
+    const run = this.waitForTurn(turn, zone, deadline).then(fn)
     this.sendQueue = turn.then(() => run.then(() => undefined, () => undefined))
     return run
   }
 
   /** Resolve when `turn` settles, or reject if `deadline` passes first. */
-  private waitForTurn(turn: Promise<void>, deadline: Deadline): Promise<void> {
+  private waitForTurn(turn: Promise<void>, zone: number, deadline: Deadline): Promise<void> {
     const remaining = remainingMs(deadline)
     if (remaining === undefined) {
       return turn
@@ -521,6 +595,7 @@ export class ConcertClient {
         isAbandoned = true
         reject(new ConnectionError(
           `Timed out waiting for earlier commands to ${this.host}:${this.port} to finish`,
+          { reached: this.isBooting(zone) },
         ))
       }, Math.max(0, remaining))
       timer.unref?.()
@@ -589,7 +664,7 @@ export class ConcertClient {
    * briefly, so the delay between attempts does not block other commands.
    */
   private async readPowerState(zone: number, deadline?: Deadline): Promise<boolean> {
-    const on = await this.withQueryRetry('Power query', () => this.withExclusive(async () => {
+    const on = await this.withQueryRetry('Power query', () => this.withExclusive(zone, async () => {
       const response = await this.send(buildPowerQuery(zone), COMMAND_POWER, zone, { deadline })
       this.assertOk(response, 'power query')
       return isPowerOn(response.data)
@@ -601,7 +676,7 @@ export class ConcertClient {
   /** Power the zone on (discrete RC5 Power On). */
   async powerOn(zone?: number): Promise<void> {
     const resolvedZone = this.resolveZone(zone)
-    return this.withExclusive(async () => {
+    return this.withExclusive(resolvedZone, async () => {
       await this.powerOnUnlocked(resolvedZone)
       this.rememberPowerState(resolvedZone, true)
     })
@@ -624,7 +699,7 @@ export class ConcertClient {
   /** Put the zone into standby (discrete RC5 Power Off). */
   async powerStandby(zone?: number): Promise<void> {
     const resolvedZone = this.resolveZone(zone)
-    return this.withExclusive(async () => {
+    return this.withExclusive(resolvedZone, async () => {
       await this.powerStandbyUnlocked(resolvedZone)
       this.rememberPowerState(resolvedZone, false)
     })
@@ -655,19 +730,44 @@ export class ConcertClient {
     const resolvedZone = this.resolveZone(zone)
     const deadline = deadlineFrom(options)
     const intent = options?.intent
-    return this.setWithVerify({
-      label: `Power ${on ? 'on' : 'standby'}`,
-      kind: 'power',
-      zone: resolvedZone,
-      write: () => (on
-        ? this.powerOnUnlocked(resolvedZone, deadline, intent)
-        : this.powerStandbyUnlocked(resolvedZone, deadline, intent)),
-      read: () => this.readPowerState(resolvedZone, deadline),
-      expected: on,
-      poweredOn: on,
-      deadline,
-      intent,
-    })
+    // Recorded before the first await, so a preset written in the same scene
+    // knows the zone is waking even if its own command goes out first.
+    const powerOn: PowerOnRecord | undefined = on
+      ? { startedAt: Date.now(), sent: false, confirmed: false }
+      : undefined
+    if (powerOn) {
+      this.powerOnByZone.set(resolvedZone, powerOn)
+    } else {
+      this.powerOnByZone.delete(resolvedZone)
+    }
+    try {
+      await this.setWithVerify({
+        label: `Power ${on ? 'on' : 'standby'}`,
+        kind: 'power',
+        zone: resolvedZone,
+        write: () => {
+          if (powerOn === undefined) {
+            return this.powerStandbyUnlocked(resolvedZone, deadline, intent)
+          }
+          powerOn.sent = true
+          return this.powerOnUnlocked(resolvedZone, deadline, intent)
+        },
+        read: () => this.readPowerState(resolvedZone, deadline),
+        expected: on,
+        poweredOn: on,
+        deadline,
+        intent,
+      })
+      if (powerOn) {
+        powerOn.confirmed = true
+      }
+    } catch (error) {
+      // A power-on that failed wakes nothing. A newer one keeps its own record.
+      if (powerOn && this.powerOnByZone.get(resolvedZone) === powerOn) {
+        this.powerOnByZone.delete(resolvedZone)
+      }
+      throw error
+    }
   }
 
   /**
@@ -685,7 +785,7 @@ export class ConcertClient {
       )
     }
     try {
-      await this.withExclusive(set.write, set.deadline)
+      await this.withExclusive(set.zone, set.write, set.deadline)
     } catch (error) {
       if (error instanceof ProtocolError) {
         // The receiver said no, but it answered, so it is reachable.
@@ -696,9 +796,7 @@ export class ConcertClient {
         throw error
       }
       this.log.debug?.(`${set.label} ack missing (${error.message}); verifying`)
-      if (!(await this.verifyAfterMissingAck(set))) {
-        throw error
-      }
+      await this.verifyAfterMissingAck(set, error)
     }
     this.rememberPowerState(set.zone, set.poweredOn)
     this.noteReachable()
@@ -728,7 +826,7 @@ export class ConcertClient {
   }
 
   private async readVolume(zone: number, deadline?: Deadline): Promise<number> {
-    return this.withQueryRetry('Volume query', () => this.withExclusive(async () => {
+    return this.withQueryRetry('Volume query', () => this.withExclusive(zone, async () => {
       const response = await this.send(buildVolumeQuery(zone), COMMAND_VOLUME, zone, { deadline })
       this.assertOk(response, 'volume query')
       return parseVolume(response.data)
@@ -852,7 +950,7 @@ export class ConcertClient {
   }
 
   private async readSource(zone: number, deadline?: Deadline): Promise<SourceId> {
-    return this.withQueryRetry('Source query', () => this.withExclusive(async () => {
+    return this.withQueryRetry('Source query', () => this.withExclusive(zone, async () => {
       const response = await this.send(buildSourceQuery(zone), COMMAND_SOURCE, zone, { deadline })
       this.assertOk(response, 'source query')
       // Zone 2 may report Follow Zone 1 (0x00) — resolve the effective input.
@@ -946,31 +1044,63 @@ export class ConcertClient {
    * apply the change. Only re-checks pause. Each query re-acquires the TCP lock
    * on its own, so the pauses do not block other traffic.
    *
+   * @param missingAck - Why the set is unconfirmed. Thrown when no check
+   *   confirms it, unless the last check found that the receiver is gone.
+   * @throws {ClientClosedError} when Homebridge shuts down mid-check
+   * @throws {ConnectionError} when the state never matched
    * @throws {SupersededError} when a newer write replaces this one mid-check
    */
-  private async verifyAfterMissingAck<T>(set: VerifiedSet<T>): Promise<boolean> {
+  private async verifyAfterMissingAck<T>(
+    set: VerifiedSet<T>,
+    missingAck: ConnectionError,
+  ): Promise<void> {
     const { label, deadline } = set
+    let failure = missingAck
     for (let attempt = 0; attempt < SET_VERIFY_ATTEMPTS; attempt++) {
       if (attempt > 0 && !(await this.settleBeforeRecheck(deadline))) {
-        return false
+        break
       }
       if (isExpired(deadline) || this.shutdown.signal.aborted) {
-        return false
+        break
       }
       // Outside the try: a newer write is an answer, not a failed check.
       assertCurrent(set.intent, label)
+      failure = missingAck
       try {
         if (await set.read() === set.expected) {
           this.log.debug?.(`${label} verified after missing ack`)
-          return true
+          return
         }
       } catch (verifyError) {
         this.log.debug?.(
           `${label} verify attempt ${attempt + 1} failed: ${describeError(verifyError)}`,
         )
+        if (verifyError instanceof ClientClosedError) {
+          throw verifyError
+        }
+        if (missingAck.reached && this.isReceiverGone(verifyError)) {
+          failure = new ConnectionError(
+            `${this.host}:${this.port} stopped answering and did not accept a new connection`,
+            { cause: verifyError },
+          )
+        }
       }
     }
-    return false
+    throw failure
+  }
+
+  /**
+   * True when a check after a missing acknowledgement could not connect.
+   *
+   * The set dropped its connection when the acknowledgement did not come, so
+   * any connection that is open now was accepted since. Without one, the
+   * silence came from a connection that no longer leads anywhere, and not from
+   * a receiver that is busy waking.
+   */
+  private isReceiverGone(checkError: unknown): boolean {
+    return checkError instanceof ConnectionError
+      && !checkError.reached
+      && this.session?.connected !== true
   }
 
   /** Pause before re-checking; false when the budget ran out or we are closing. */
@@ -1035,6 +1165,7 @@ export class ConcertClient {
       // about whether the receiver is reachable.
       return Promise.reject(new ConnectionError(
         `Ran out of time waiting for ${host}:${port} to become ready`,
+        { reached: this.isBooting(zone) },
       ))
     }
     this.log.debug?.(`→ ${host}:${port} ${formatFrame(request)}`)
@@ -1068,7 +1199,7 @@ export class ConcertClient {
   private startExchange(pending: PendingExchange, deadline: Deadline): void {
     const existing = this.usableSession()
     if (existing) {
-      this.armAndWrite(existing, pending, deadline)
+      this.armAndWrite(existing, pending, deadline, reconnectReserve(deadline))
       return
     }
     this.dial(pending, deadline)
@@ -1126,11 +1257,15 @@ export class ConcertClient {
         clearTimeout(pending.connectTimer)
         pending.connectTimer = undefined
       }
+      session.connected = true
       this.armAndWrite(session, pending, deadline)
     }
     session.onConnect = onConnect
     pending.connectTimer = setTimeout(() => {
-      this.rejectPending(pending, new ConnectionError(`Timed out connecting to ${pending.target}`))
+      this.rejectPending(pending, new ConnectionError(
+        `Timed out connecting to ${pending.target}`,
+        { reached: this.isBooting(pending.zone) },
+      ))
     }, boundedTimeout(this.connectTimeoutMs, deadline))
 
     socket.on('connect', onConnect)
@@ -1150,6 +1285,7 @@ export class ConcertClient {
     const session: ControlSession = {
       socket,
       buffer: Buffer.alloc(0),
+      connected: false,
       dropped: false,
       onData: () => undefined,
       onError: () => undefined,
@@ -1171,8 +1307,18 @@ export class ConcertClient {
     return session
   }
 
-  /** Arm the response timer and write. Stale bytes from earlier traffic are dropped. */
-  private armAndWrite(session: ControlSession, pending: PendingExchange, deadline: Deadline): void {
+  /**
+   * Arm the response timer and write. Stale bytes from earlier traffic are dropped.
+   *
+   * @param reserveMs - Part of the budget to leave unused, for what comes after
+   *   an unanswered request
+   */
+  private armAndWrite(
+    session: ControlSession,
+    pending: PendingExchange,
+    deadline: Deadline,
+    reserveMs = 0,
+  ): void {
     if (pending.settled || session.dropped) {
       return
     }
@@ -1187,8 +1333,12 @@ export class ConcertClient {
       this.rejectPending(pending, new ConnectionError(
         `Timed out waiting for a response from ${pending.target}`
         + ` (sent ${pending.sends}x)${describePartialResponse(session.buffer)}`,
+        { reached: true },
       ))
-    }, boundedTimeout(this.requestTimeoutMs, deadline))
+    }, boundedTimeout(
+      this.requestTimeoutMs,
+      deadline === undefined ? undefined : deadline - reserveMs,
+    ))
 
     this.writeRequest(session, pending)
   }
@@ -1230,7 +1380,7 @@ export class ConcertClient {
       }
       this.rejectPending(pending, new ConnectionError(
         `Failed to write to ${pending.target}: ${writeError.message}`,
-        { cause: writeError },
+        { cause: writeError, reached: true },
       ))
     })
   }
@@ -1392,7 +1542,7 @@ export class ConcertClient {
     if (pending && !pending.settled) {
       this.rejectPending(pending, new ConnectionError(
         `Connection to ${pending.target} failed: ${error.message}`,
-        { cause: error },
+        { cause: error, reached: session.connected || this.isBooting(pending.zone) },
       ))
       return
     }
@@ -1410,6 +1560,7 @@ export class ConcertClient {
     if (pending && !pending.settled) {
       this.rejectPending(pending, new ConnectionError(
         `Connection to ${pending.target} closed before a response arrived`,
+        { reached: session.connected || this.isBooting(pending.zone) },
       ))
       return
     }
@@ -1446,6 +1597,20 @@ export class ConcertClient {
     })
     socket.destroy()
   }
+}
+
+/**
+ * How much of a budget to keep back while waiting on a connection that was
+ * already open. See {@link RECONNECT_RESERVE_MS}.
+ *
+ * Nothing is kept back from a budget too small to share. That is a set that
+ * waited for the lock, so the connection was in use a moment ago.
+ */
+function reconnectReserve(deadline: Deadline): number {
+  const remaining = remainingMs(deadline)
+  return remaining !== undefined && remaining >= 2 * RECONNECT_RESERVE_MS
+    ? RECONNECT_RESERVE_MS
+    : 0
 }
 
 /** Bytes of an unparseable partial response to include in an error message. */
@@ -1556,6 +1721,18 @@ export function isReceiverNotReadyError(error: unknown): boolean {
     return typeof code !== 'string' || !PERMANENT_CONNECT_CODES.has(code)
   }
   return error instanceof ProtocolError && error.answerCode === ANSWER_INVALID_STATE
+}
+
+/**
+ * True when a set failed but the receiver is there, so it may only be waking.
+ *
+ * This decides whether a HomeKit write may be answered before it is done. A
+ * receiver that never accepted a connection is not waking, and telling HomeKit
+ * the write worked would show a state that nothing is going to produce.
+ */
+export function isReceiverWaking(error: unknown): boolean {
+  return isReceiverNotReadyError(error)
+    && !(error instanceof ConnectionError && !error.reached)
 }
 
 function coerceSourceDefinition(

@@ -13,6 +13,7 @@ import { ConcertSignals } from '../../src/concert-signals'
 import { PagerDutySignals } from '../../src/pagerduty-signals'
 import ConcertPlatform from '../../src/platform'
 import type { ConcertPlatformConfig } from '../../src/types'
+import { createFakeSwitch } from './fake-hap'
 
 type TestApi = API & { emit: (event: string) => void }
 
@@ -205,6 +206,32 @@ describe('ConcertPlatform', () => {
     expect(log.error).toHaveBeenCalledWith(
       expect.stringContaining('Failed to set up accessories'),
     )
+  })
+
+  it('makes cached switches read No Response when setup fails before their handlers exist', async () => {
+    const api = createMockApi()
+    const log = createLog()
+    ;(api.unregisterPlatformAccessories as unknown as jest.Mock).mockImplementation(() => {
+      throw new Error('HAP is unhappy')
+    })
+    const { onChar, switchService, state } = createFakeSwitch(true)
+    const platform = new ConcertPlatform(log, validConfig(), api)
+    platform.configureAccessory({ UUID: 'uuid-stale', displayName: 'Stale' } as PlatformAccessory)
+    platform.configureAccessory({
+      UUID: api.hap.uuid.generate('concert-z1:power'),
+      displayName: 'XR-8S Power',
+      context: { kind: 'power', zone: 1 },
+      getService: jest.fn(() => switchService),
+      on: jest.fn(),
+    } as unknown as PlatformAccessory)
+
+    api.emit('didFinishLaunching')
+
+    // With no handler HAP would answer reads from its cache and accept writes.
+    expect(() => onChar.read()).toThrow()
+    await expect(onChar.write(false)).rejects.toThrow()
+    expect(state.value).toBe(true)
+    api.emit('shutdown')
   })
 
   it('registers power, volume, and source accessories on launch', async () => {

@@ -13,6 +13,10 @@
  * the whole request timeout, and the next command dials. Commands are
  * serialized so two requests are never in flight together.
  *
+ * A set that fails says whether the receiver was there (`reached` on
+ * {@link ConnectionError}), so a caller can tell a receiver that is still
+ * waking from one that is gone.
+ *
  * Every HomeKit write carries a {@link WriteIntent}. A newer write of the same
  * kind on the same zone makes the older one stale, and a stale write is never
  * sent again, so a background retry cannot land after the user's later choice.
@@ -69,6 +73,12 @@ export interface WhenReadyOptions {
     intent?: WriteIntent;
 }
 /**
+ * Stop a write that a newer one has replaced.
+ *
+ * @throws {SupersededError} when `intent` is no longer the newest write
+ */
+export declare function assertCurrent(intent: WriteIntent | undefined, label: string): void;
+/**
  * Sends framed automation commands to an AudioControl Concert receiver over TCP.
  */
 export declare class ConcertClient {
@@ -93,6 +103,8 @@ export declare class ConcertClient {
     private readonly inFlightAborts;
     /** Open control connection. Absent after a timeout, error, or peer close. */
     private session?;
+    /** The newest HomeKit power-on per zone. Absent once it failed or standby replaced it. */
+    private readonly powerOnByZone;
     /** Aborts pending retry sleeps and in-flight requests on shutdown. */
     private readonly shutdown;
     private isClosed;
@@ -122,6 +134,27 @@ export declare class ConcertClient {
      */
     getLastPowerState(zone?: number): boolean | undefined;
     private rememberPowerState;
+    /** True when a HomeKit power-on is pending, or finished so recently that the zone may still be booting. */
+    private isWaking;
+    /**
+     * True when the zone is in standby and no HomeKit power-on is waking it.
+     *
+     * A preset asks this after the receiver refused it, because a zone in standby
+     * and a zone that is still booting refuse a command in the same way. The
+     * receiver is asked again rather than trusting the last poll, which may be
+     * older than someone's use of the remote.
+     */
+    isInStandby(zone?: number, options?: SetOptions): Promise<boolean>;
+    /**
+     * True when the receiver is known to be there because it took a power-on.
+     *
+     * For a command that could not be delivered while the zone boots. Polls that
+     * the booting receiver leaves unanswered can hold the lock for a whole write,
+     * and a connection may need more than one try. A power-on that is not
+     * confirmed counts only while the connection it was sent on is open. One that
+     * is still waiting for its turn proves nothing.
+     */
+    private isBooting;
     /**
      * Start a HomeKit write of `kind` on `zone`, making any earlier one stale.
      *
@@ -299,9 +332,22 @@ export declare class ConcertClient {
      * apply the change. Only re-checks pause. Each query re-acquires the TCP lock
      * on its own, so the pauses do not block other traffic.
      *
+     * @param missingAck - Why the set is unconfirmed. Thrown when no check
+     *   confirms it, unless the last check found that the receiver is gone.
+     * @throws {ClientClosedError} when Homebridge shuts down mid-check
+     * @throws {ConnectionError} when the state never matched
      * @throws {SupersededError} when a newer write replaces this one mid-check
      */
     private verifyAfterMissingAck;
+    /**
+     * True when a check after a missing acknowledgement could not connect.
+     *
+     * The set dropped its connection when the acknowledgement did not come, so
+     * any connection that is open now was accepted since. Without one, the
+     * silence came from a connection that no longer leads anywhere, and not from
+     * a receiver that is busy waking.
+     */
+    private isReceiverGone;
     /** Pause before re-checking; false when the budget ran out or we are closing. */
     private settleBeforeRecheck;
     private assertOk;
@@ -332,7 +378,12 @@ export declare class ConcertClient {
     private dial;
     /** Attach the session's listeners. They stay for the life of the socket. */
     private bindSession;
-    /** Arm the response timer and write. Stale bytes from earlier traffic are dropped. */
+    /**
+     * Arm the response timer and write. Stale bytes from earlier traffic are dropped.
+     *
+     * @param reserveMs - Part of the budget to leave unused, for what comes after
+     *   an unanswered request
+     */
     private armAndWrite;
     /**
      * Write the request, and write it again on the same socket while no reply
@@ -375,4 +426,12 @@ export declare class ConcertClient {
 }
 /** True when a set failure is likely due to wake / not-ready state. */
 export declare function isReceiverNotReadyError(error: unknown): boolean;
+/**
+ * True when a set failed but the receiver is there, so it may only be waking.
+ *
+ * This decides whether a HomeKit write may be answered before it is done. A
+ * receiver that never accepted a connection is not waking, and telling HomeKit
+ * the write worked would show a state that nothing is going to produce.
+ */
+export declare function isReceiverWaking(error: unknown): boolean;
 //# sourceMappingURL=client.d.ts.map

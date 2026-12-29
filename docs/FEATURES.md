@@ -21,10 +21,13 @@ A checklist of what is built. What a Home app user sees, including every log lin
 - ✅ LAN control on TCP port 50000. One connection stays open and is reused. A request with no reply after 1 second is sent again on the same connection. The connection is dropped only if the receiver closes it or nothing answers for 5 seconds
 - ✅ Commands run one at a time, so standby does not see overlapping sessions
 - ✅ Polling, default every 90 seconds. Below 5 seconds falls back to 90. Above 86400 seconds is clamped. Connect and response waits are 5 seconds each
-- ✅ A volume or source On shows On in HomeKit immediately, and reads keep reporting On, while the plugin keeps trying for up to 60 seconds as the receiver wakes. The "receiver is not ready" log waits until that wake has already taken 30 seconds
+- ✅ A volume or source On that the receiver refuses because it is still waking shows On in HomeKit, and reads keep reporting On, while the plugin keeps trying for up to 60 seconds. The "receiver is not ready" log waits until that wake has already taken 30 seconds
 - ✅ A set counts as done only when the receiver acknowledges the exact command that was sent, reports the new state, or reads back that state after a reply went missing. A reply that reports a different state, or acknowledges a different command, does not count. Every switch is re-read after a set
-- ✅ The last tap wins. A newer write of the same kind on the same zone stops an older one that is still retrying, and standby stops volume and input retries on that zone
-- ✅ A host that refuses the connection, or cannot be resolved, fails the set immediately instead of using up the 60 second wake window
+- ✅ The last tap wins. A newer write of the same kind on the same zone stops an older one that is still retrying, and standby stops volume and input retries on that zone. Turning a volume or source switch Off stops its own On if that is still retrying
+- ✅ Every volume or source On is sent, even when the switch already reads On, because the level or input may have changed since the last poll. Writes that overlap share one command
+- ✅ A set fails in HomeKit when the receiver cannot be reached: it refuses the connection, cannot be resolved, never accepts a connection, or lost power while the connection was open. HomeKit gets the error within 2.5 seconds
+- ✅ A volume or source On fails in HomeKit when the zone is in standby and no power-on is waking it
+- ✅ When a set fails, the switch goes back to the last value read from the receiver, or to No Response when nothing has been read. The same applies to a set that HomeKit was told is done while the receiver was waking
 - ✅ No Response until the receiver has been read, and again after three failed polls. One failure keeps the last known state
 - ✅ Volume and source presets report Off while the zone is in standby, including on a zone with no power switch
 - ✅ Turning one preset On re-reads the others, so two volume levels or two inputs are never both On

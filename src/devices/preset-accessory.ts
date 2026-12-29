@@ -6,12 +6,13 @@
  *
  * @fileoverview Shared behavior for "preset" switches (volume level, input
  * source): On means the zone already matches the configured target, setting On
- * applies it, and setting Off is a no-op.
+ * applies it, and setting Off changes nothing on the receiver.
  */
 
 import type { CharacteristicValue } from 'homebridge'
 
-import { isReceiverNotReadyError, type WriteIntent } from '../api'
+import { assertCurrent, isReceiverWaking, type WriteIntent } from '../api'
+import { ProtocolError } from '../errors'
 import {
   HOMEKIT_WRITE_BUDGET_MS,
   WAKE_NOT_READY_LOG_AFTER_MS,
@@ -22,8 +23,9 @@ import { SwitchAccessory } from './switch-accessory'
 /**
  * A Switch that reports whether the zone matches one configured target value.
  *
- * Off carries no instruction — it only means "not at this preset" — so a HomeKit
- * Off write snaps the characteristic back instead of changing the receiver.
+ * Off only means "not at this preset". It carries no instruction for the
+ * receiver, so a HomeKit Off write puts the characteristic back instead. It does
+ * take back an On that this switch is still trying to apply.
  */
 /** An On write in progress, and the intent it claimed once it started. */
 interface InFlightSet {
@@ -34,6 +36,9 @@ interface InFlightSet {
 export abstract class PresetSwitchAccessory extends SwitchAccessory {
   /** In-flight On write so HomeKit write storms share one command. */
   private setInFlight?: InFlightSet
+
+  /** The intent of this switch's newest On, which may be finishing in the background. */
+  private lastIntent?: WriteIntent
 
   /** Pending “still not ready” info log; cleared if the wake finishes first. */
   private wakeNotReadyLogTimer?: ReturnType<typeof setTimeout>
@@ -58,28 +63,26 @@ export abstract class PresetSwitchAccessory extends SwitchAccessory {
   /** Apply the preset, waiting out a cold wake. May run far longer than a write. */
   protected abstract applyPresetWhenReady(intent: WriteIntent): Promise<void>
 
+  /** Ask the receiver whether the zone is in standby with nothing waking it. */
+  protected abstract confirmStandby(timeoutMs: number): Promise<boolean>
+
   /**
-   * Set On applies the preset; set Off is a no-op.
+   * Set On applies the preset; set Off leaves the receiver alone.
    *
-   * HomeKit repeats On writes (Shortcuts, Control Center, retries), so skip
-   * when already at the preset and coalesce concurrent sets into one command.
+   * HomeKit repeats On writes (Shortcuts, Control Center, retries), so
+   * concurrent sets coalesce into one command. A repeat that comes later is
+   * sent again even when this switch already reads On. That reading is from the
+   * last poll, and someone may have used the front panel, or another preset may
+   * have been tapped, since then. The commands are absolute, so sending one
+   * twice changes nothing.
    */
   protected async handleSetOn(value: CharacteristicValue): Promise<void> {
     const on = Boolean(value)
     if (!on) {
-      // Off carries no instruction; put the characteristic back where it was.
-      this.snapCharacteristic(this.isOn)
-      return
-    }
-
-    // Only skip on a reading recent enough to trust. A stale "already at
-    // target" would silently drop the write when someone has since changed the
-    // level or input at the front panel.
-    if (this.isOn && this.isStateFresh()) {
-      // Nothing to send, but this is still the newest tap: claim it so another
-      // preset of this kind still retrying on the zone stops and cannot land.
-      this.beginPresetWrite()
-      this.snapCharacteristic(true)
+      this.takeBackPendingOn()
+      this.assertObserved()
+      // Off carries no other instruction; put the characteristic back where it was.
+      this.restoreCharacteristic()
       return
     }
 
@@ -100,6 +103,25 @@ export abstract class PresetSwitchAccessory extends SwitchAccessory {
     return entry.done
   }
 
+  /**
+   * Stop an On that this switch is still trying to apply.
+   *
+   * Without this, an On tapped while the receiver boots would still change the
+   * level or input up to a minute after the user turned the switch Off again.
+   *
+   * Only its own On. Presets of one kind on a zone share one newest write, and
+   * a scene that turns one preset On often turns the others Off. Claiming the
+   * newest write for every Off would stop the preset the scene asked for.
+   */
+  private takeBackPendingOn(): void {
+    const isPending = this.setInFlight !== undefined || this.hasPendingSet
+    if (!isPending || this.lastIntent?.isCurrent() !== true) {
+      return
+    }
+    this.beginPresetWrite()
+    this.forgetPendingTarget()
+  }
+
   private runSetOn(entry: InFlightSet): Promise<void> {
     return this.runTrackedSet(
       // Claimed inside the tracked set so a failure here still reaches HomeKit
@@ -107,6 +129,7 @@ export abstract class PresetSwitchAccessory extends SwitchAccessory {
       () => {
         const intent = this.beginPresetWrite()
         entry.intent = intent
+        this.lastIntent = intent
         return this.attemptPreset(intent)
       },
       () => this.notePresetApplied(),
@@ -117,18 +140,32 @@ export abstract class PresetSwitchAccessory extends SwitchAccessory {
    * Try once within HAP's write budget; hand a still-waking receiver to the
    * background so HomeKit gets a timely answer either way.
    *
+   * A receiver that could not be reached fails the write, and so does a zone in
+   * standby. Nothing is about to change that, so HomeKit must hear it now.
+   *
    * @returns whether the preset is confirmed applied
    */
   private async attemptPreset(intent: WriteIntent): Promise<boolean> {
     // A later write (success or another wake) must not inherit the old timer.
     this.clearWakeNotReadyLog()
+    const startedAt = Date.now()
     try {
       await this.applyPresetNow(HOMEKIT_WRITE_BUDGET_MS, intent)
       return true
     } catch (error) {
-      if (!isReceiverNotReadyError(error)) {
+      if (!isReceiverWaking(error)) {
         throw error
       }
+      if (await this.confirmStandby(HOMEKIT_WRITE_BUDGET_MS - (Date.now() - startedAt))) {
+        // Someone may have turned the zone off since the last poll, and then
+        // every switch on it is out of date.
+        this.platform.requestRefresh()
+        throw new ProtocolError(
+          `zone ${this.zone} is in standby; turn it on first`,
+          { cause: error },
+        )
+      }
+      assertCurrent(intent, `SET ${this.targetLabel}`)
       this.completeInBackground(
         `SET ${this.targetLabel}`,
         true,

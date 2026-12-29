@@ -16,10 +16,17 @@ class ConnectionError extends Error {
      * The receiver was not contacted, so the attempt is not a new failure.
      */
     paused;
+    /**
+     * True when the receiver is known to be there: it had accepted the connection
+     * but did not answer, or it took a power-on moments ago. False when nothing
+     * shows that it is there.
+     */
+    reached;
     constructor(message, options) {
         super(message, options?.cause !== undefined ? { cause: options.cause } : undefined);
         this.name = 'ConnectionError';
         this.paused = options?.paused === true;
+        this.reached = options?.reached === true;
     }
 }
 exports.ConnectionError = ConnectionError;

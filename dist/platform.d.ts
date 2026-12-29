@@ -66,6 +66,8 @@ export default class ConcertPlatform implements DynamicPlatformPlugin {
      * "No Response" until the configuration is valid again.
      */
     private reportInactiveAccessories;
+    /** Make every known accessory read as "No Response". One that fails does not stop the rest. */
+    private markAllUnavailable;
     /**
      * Create or update Switch accessories for each configured entry and start
      * polling their state.
