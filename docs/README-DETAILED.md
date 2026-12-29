@@ -126,6 +126,12 @@ A fatal config error leaves cached switches registered. They report No Response 
 
 `refreshRate` is how often the plugin reads the receiver. Power is read first. Presets of the same kind on the same zone share one request: all volume presets on Zone 1 share one volume read, and all source presets on Zone 1 share one source read. A poll that is still running when the next tick fires is not started twice.
 
+The plugin also reads the receiver between polls, so that a change made with the remote or the front panel does not wait up to 90 seconds:
+
+- **When HomeKit reads a switch,** as when you open the Home app. The app gets the last known state at once, and the switches are corrected a moment later. This happens at most once every 5 seconds.
+- **When the receiver announces a change** on the open connection. The plugin waits until it has been quiet for half a second, because turning the volume knob announces every step. A receiver that announces nothing is still covered by the other two.
+- **When you turn a volume or source switch Off.** If the switch was out of date, because the remote had already chosen another input, it is corrected right away. Turn it On to select it again.
+
 Volume and source polls are skipped, and the presets report Off, while the zone was last seen in standby. A zone with presets but no power switch still gets its power read on every poll, so its presets know when it is in standby. That memory expires after 5 minutes, so a receiver that was unplugged in standby still reaches No Response instead of reporting Off forever.
 
 The receiver sometimes drops a request without replying. A request with no reply after 1 second is sent again on the same connection. If nothing answers for 5 seconds, the plugin opens a new connection and tries the query once more. Both are part of the same poll.

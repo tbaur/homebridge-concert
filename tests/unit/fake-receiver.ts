@@ -15,9 +15,11 @@ import {
   ANSWER_OK,
   COMMAND_POWER,
   COMMAND_RC5,
+  COMMAND_SOURCE,
   COMMAND_VOLUME,
   RC5_POWER_OFF,
   RC5_POWER_ON,
+  SOURCE_QUERY,
   VOLUME_QUERY,
 } from '../../src/api/protocol'
 
@@ -33,6 +35,8 @@ function deliver(event: () => void): void {
 export class FakeReceiver {
   isOn = false
   volume = 10
+  /** The input's code on the wire. */
+  source = 0x01
   /** False once it has lost power: dials never complete and open sockets go silent. */
   isReachable = true
   /** True while it takes connections but answers nothing. */
@@ -43,6 +47,7 @@ export class FakeReceiver {
   readyAt = 0
   /** Volume levels that reached the receiver and were applied, in order. */
   readonly appliedVolumes: number[] = []
+  private socket?: EventEmitter
 
   readonly createConnection = (() => {
     const socket = Object.assign(new EventEmitter(), {
@@ -56,11 +61,17 @@ export class FakeReceiver {
       },
       destroy: () => undefined,
     })
+    this.socket = socket
     if (this.isReachable) {
       deliver(() => socket.emit('connect'))
     }
     return socket as unknown as net.Socket
   }) as unknown as typeof net.createConnection
+
+  /** Send a frame that nobody asked for, as after someone uses the remote. */
+  announce(command: number, data: number, answer: number = ANSWER_OK): void {
+    this.socket?.emit('data', Buffer.from([0x21, 1, command, answer, 1, data, 0x0d]))
+  }
 
   /** Apply a request and build the reply, or `undefined` when none is sent. */
   private handle(request: Buffer): Buffer | undefined {
@@ -78,6 +89,15 @@ export class FakeReceiver {
     }
     if (command === COMMAND_POWER) {
       return frame(ANSWER_OK, this.isOn ? 1 : 0)
+    }
+    if (command === COMMAND_SOURCE) {
+      if (!this.isOn) {
+        return frame(ANSWER_INVALID_STATE)
+      }
+      if (request[4] !== SOURCE_QUERY) {
+        this.source = request[4]
+      }
+      return frame(ANSWER_OK, this.source)
     }
     if (command === COMMAND_VOLUME) {
       if (!this.isOn || Date.now() < this.readyAt) {

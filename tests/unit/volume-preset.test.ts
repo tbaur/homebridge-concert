@@ -71,6 +71,7 @@ function createPlatform(volume = 57, cachedValue = false) {
       },
     },
     requestRefresh: jest.fn(),
+    refreshOnRead: jest.fn(),
     log: {
       info: jest.fn(),
       warn: jest.fn(),

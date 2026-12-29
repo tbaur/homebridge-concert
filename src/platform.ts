@@ -22,8 +22,10 @@ import { PAGERDUTY_STARTUP_LOG, createConcertSignals } from './concert-signals'
 import type { ConcertSignals } from './concert-signals'
 import { PowerAccessory, SourcePresetAccessory, VolumePresetAccessory } from './devices'
 import {
+  ANNOUNCED_SETTLE_MS,
   PLATFORM_NAME,
   PLUGIN_NAME,
+  READ_REFRESH_GAP_MS,
   UUID_PREFIX,
   readPluginVersion,
 } from './settings'
@@ -104,6 +106,10 @@ export default class ConcertPlatform implements DynamicPlatformPlugin {
   private refreshAllInFlight?: Promise<void>
   /** Reason governing the in-flight walk; a joining poll upgrades it. */
   private refreshAllReason: RefreshReason = 'poll'
+  /** When the last walk over the accessories began. Epoch milliseconds. */
+  private lastRefreshAt = 0
+  /** Waits for the receiver to stop announcing changes. */
+  private announcedTimer?: ReturnType<typeof setTimeout>
   /** A post-set refresh arrived mid-walk and needs a pass of its own. */
   private refreshAgainWhenDone = false
   private stopped = false
@@ -213,6 +219,7 @@ export default class ConcertPlatform implements DynamicPlatformPlugin {
       clearInterval(this.pollTimer)
       this.pollTimer = undefined
     }
+    clearTimeout(this.announcedTimer)
     this.refreshAllInFlight = undefined
     this.client?.close()
   }
@@ -278,6 +285,7 @@ export default class ConcertPlatform implements DynamicPlatformPlugin {
       host,
       port,
       logger: this.log,
+      onAnnounced: () => this.refreshWhenQuiet(),
       onExchange: (result) => {
         if (result === 'reply') {
           this.signals?.noteReply()
@@ -600,6 +608,30 @@ export default class ConcertPlatform implements DynamicPlatformPlugin {
   }
 
   /**
+   * HomeKit is reading a switch, so re-read the receiver unless that was done
+   * a moment ago.
+   *
+   * The scheduled poll can be 90 seconds behind someone's use of the remote.
+   * HomeKit reads every switch when the Home app is opened, so this corrects
+   * the tiles before they are tapped. The read itself does not wait for it.
+   */
+  refreshOnRead(): void {
+    if (Date.now() - this.lastRefreshAt >= READ_REFRESH_GAP_MS) {
+      this.requestRefresh()
+    }
+  }
+
+  /** Re-read the receiver once it has stopped announcing changes. */
+  private refreshWhenQuiet(): void {
+    if (this.stopped) {
+      return
+    }
+    clearTimeout(this.announcedTimer)
+    this.announcedTimer = setTimeout(() => this.requestRefresh(), ANNOUNCED_SETTLE_MS)
+    this.announcedTimer.unref?.()
+  }
+
+  /**
    * Kick off a refresh without awaiting it.
    *
    * An unhandled rejection here would terminate the whole Homebridge process
@@ -640,6 +672,7 @@ export default class ConcertPlatform implements DynamicPlatformPlugin {
     }
 
     this.refreshAllReason = reason
+    this.lastRefreshAt = Date.now()
     this.refreshAllInFlight = this.runRefreshAll().finally(() => {
       this.refreshAllInFlight = undefined
       if (this.refreshAgainWhenDone && !this.stopped) {

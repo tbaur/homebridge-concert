@@ -56,6 +56,7 @@ function createPlatform(cachedValue = false) {
       },
     },
     requestRefresh: jest.fn(),
+    refreshOnRead: jest.fn(),
     log: {
       info: jest.fn(),
       warn: jest.fn(),

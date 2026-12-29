@@ -1797,3 +1797,56 @@ describe('ConcertClient on a receiver that may be gone', () => {
     client.close()
   })
 })
+
+describe('ConcertClient on a change made at the receiver', () => {
+  const PVR = 0x05
+
+  /** A client that has read the input once, and how often it reported a change. */
+  async function connected(): Promise<{ client: ConcertClient, receiver: FakeReceiver, onAnnounced: jest.Mock }> {
+    const receiver = new FakeReceiver()
+    receiver.isOn = true
+    const onAnnounced = jest.fn()
+    const client = new ConcertClient({
+      host: '192.0.2.10',
+      createConnection: receiver.createConnection,
+      onAnnounced,
+    })
+    await client.getSource(1)
+    return { client, receiver, onAnnounced }
+  }
+
+  it('reports it when the receiver announces another input', async () => {
+    const { client, receiver, onAnnounced } = await connected()
+    expect(onAnnounced).not.toHaveBeenCalled()
+
+    receiver.announce(COMMAND_SOURCE, PVR)
+    expect(onAnnounced).toHaveBeenCalledTimes(1)
+    client.close()
+  })
+
+  it('stays quiet about a frame that repeats what was already read, such as a second answer', async () => {
+    const { client, receiver, onAnnounced } = await connected()
+    receiver.announce(COMMAND_SOURCE, receiver.source)
+    receiver.announce(COMMAND_SOURCE, PVR)
+    receiver.announce(COMMAND_SOURCE, PVR)
+    expect(onAnnounced).toHaveBeenCalledTimes(1)
+    client.close()
+  })
+
+  it('stays quiet about a rejection and about a remote-key echo, which carry no state', async () => {
+    const { client, receiver, onAnnounced } = await connected()
+    receiver.announce(COMMAND_SOURCE, PVR, ANSWER_INVALID_STATE)
+    receiver.announce(COMMAND_RC5, 0x10)
+    expect(onAnnounced).not.toHaveBeenCalled()
+    client.close()
+  })
+
+  it('reports one that arrives while another answer is awaited, and still takes that answer', async () => {
+    const { client, receiver, onAnnounced } = await connected()
+    const volume = client.getVolume(1)
+    receiver.announce(COMMAND_SOURCE, PVR)
+    await expect(volume).resolves.toBe(receiver.volume)
+    expect(onAnnounced).toHaveBeenCalledTimes(1)
+    client.close()
+  })
+})

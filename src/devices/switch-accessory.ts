@@ -399,6 +399,9 @@ export abstract class SwitchAccessory implements RefreshableAccessory {
   }
 
   private handleGetOn(): CharacteristicValue {
+    // Someone is looking. Answer with what is known now, and have it corrected
+    // in a moment if the remote or the front panel has changed it since.
+    this.platform.refreshOnRead()
     // HomeKit was told this write succeeded. Answering a read with the old
     // value would flip the tile back, and a Shortcut would act on it.
     const pending = this.pendingTarget

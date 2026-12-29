@@ -72,6 +72,10 @@ class ConcertPlatform {
     refreshAllInFlight;
     /** Reason governing the in-flight walk; a joining poll upgrades it. */
     refreshAllReason = 'poll';
+    /** When the last walk over the accessories began. Epoch milliseconds. */
+    lastRefreshAt = 0;
+    /** Waits for the receiver to stop announcing changes. */
+    announcedTimer;
     /** A post-set refresh arrived mid-walk and needs a pass of its own. */
     refreshAgainWhenDone = false;
     stopped = false;
@@ -172,6 +176,7 @@ class ConcertPlatform {
             clearInterval(this.pollTimer);
             this.pollTimer = undefined;
         }
+        clearTimeout(this.announcedTimer);
         this.refreshAllInFlight = undefined;
         this.client?.close();
     }
@@ -224,6 +229,7 @@ class ConcertPlatform {
             host,
             port,
             logger: this.log,
+            onAnnounced: () => this.refreshWhenQuiet(),
             onExchange: (result) => {
                 if (result === 'reply') {
                     this.signals?.noteReply();
@@ -501,6 +507,28 @@ class ConcertPlatform {
         this.startRefreshAll('post-set');
     }
     /**
+     * HomeKit is reading a switch, so re-read the receiver unless that was done
+     * a moment ago.
+     *
+     * The scheduled poll can be 90 seconds behind someone's use of the remote.
+     * HomeKit reads every switch when the Home app is opened, so this corrects
+     * the tiles before they are tapped. The read itself does not wait for it.
+     */
+    refreshOnRead() {
+        if (Date.now() - this.lastRefreshAt >= settings_1.READ_REFRESH_GAP_MS) {
+            this.requestRefresh();
+        }
+    }
+    /** Re-read the receiver once it has stopped announcing changes. */
+    refreshWhenQuiet() {
+        if (this.stopped) {
+            return;
+        }
+        clearTimeout(this.announcedTimer);
+        this.announcedTimer = setTimeout(() => this.requestRefresh(), settings_1.ANNOUNCED_SETTLE_MS);
+        this.announcedTimer.unref?.();
+    }
+    /**
      * Kick off a refresh without awaiting it.
      *
      * An unhandled rejection here would terminate the whole Homebridge process
@@ -539,6 +567,7 @@ class ConcertPlatform {
             return this.refreshAllInFlight;
         }
         this.refreshAllReason = reason;
+        this.lastRefreshAt = Date.now();
         this.refreshAllInFlight = this.runRefreshAll().finally(() => {
             this.refreshAllInFlight = undefined;
             if (this.refreshAgainWhenDone && !this.stopped) {

@@ -39,6 +39,10 @@ class PresetSwitchAccessory extends switch_accessory_1.SwitchAccessory {
             this.assertObserved();
             // Off carries no other instruction; put the characteristic back where it was.
             this.restoreCharacteristic();
+            // Then read the receiver again. A tap on a switch that still reads On
+            // after the remote chose something else arrives here as Off, and the tile
+            // has to be right before the user can tap it On.
+            this.platform.requestRefresh();
             return;
         }
         // Join a write already under way, unless another preset has replaced it

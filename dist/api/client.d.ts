@@ -41,6 +41,12 @@ export interface ConcertClientOptions {
      * dialing is not reported. Optional so the client stays usable without signals.
      */
     onExchange?: (result: ExchangeResult) => void;
+    /**
+     * The receiver sent a power, volume or input state that nobody asked for and
+     * that differs from the last one seen, as after someone used the remote. It
+     * is only a hint to read again: the frame may also be a late answer.
+     */
+    onAnnounced?: () => void;
 }
 /** Which receiver setting a write changes. Writes supersede others of the same kind and zone. */
 export type WriteKind = 'power' | 'volume' | 'source';
@@ -93,6 +99,7 @@ export declare class ConcertClient {
     private readonly log;
     private readonly createConnection;
     private readonly onExchange?;
+    private readonly onAnnounced?;
     /** Coalesce concurrent volume queries for the same zone (poll fan-out). */
     private readonly volumeQueryInFlight;
     /** Coalesce concurrent source queries for the same zone (poll fan-out). */
@@ -105,6 +112,8 @@ export declare class ConcertClient {
     private session?;
     /** The newest HomeKit power-on per zone. Absent once it failed or standby replaced it. */
     private readonly powerOnByZone;
+    /** Data of the last state frame per `command:zone`, to tell a change from a repeat. */
+    private readonly lastStateFrames;
     /** Aborts pending retry sleeps and in-flight requests on shutdown. */
     private readonly shutdown;
     private isClosed;
@@ -399,6 +408,15 @@ export declare class ConcertClient {
      * @returns true when the exchange is complete and the caller should stop
      */
     private acceptFrame;
+    /** Pass on that a state frame nobody asked for says something new. */
+    private noteUnaskedState;
+    /**
+     * Remember what a state frame said.
+     *
+     * @returns true when it carries a state and differs from the last one for
+     *   that setting. A second answer to a request that was resent does not.
+     */
+    private rememberStateFrame;
     /** Give up on a stream that will never parse. Drops the socket either way. */
     private failOversized;
     /** Complete the exchange and leave the socket open for the next command. */

@@ -12,6 +12,7 @@ import type { ExchangeResult } from '../../src/api/client'
 import { ConcertSignals } from '../../src/concert-signals'
 import { PagerDutySignals } from '../../src/pagerduty-signals'
 import ConcertPlatform from '../../src/platform'
+import { ANNOUNCED_SETTLE_MS, READ_REFRESH_GAP_MS } from '../../src/settings'
 import type { ConcertPlatformConfig } from '../../src/types'
 import { createFakeSwitch } from './fake-hap'
 
@@ -1013,5 +1014,74 @@ describe('ConcertPlatform', () => {
     expect(noteReply).toHaveBeenCalledTimes(2)
     expect(noteUnreachable).toHaveBeenCalledTimes(1)
     api.emit('shutdown')
+  })
+
+  describe('a change made with the remote or the front panel', () => {
+    /** A running platform with one CD switch, after its first poll. */
+    async function running(): Promise<{ platform: ConcertPlatform, reads: jest.SpyInstance, announce: () => void, api: TestApi }> {
+      const api = createMockApi()
+      const platform = new ConcertPlatform(createLog(), validConfig({
+        accessories: [{ type: 'sourcePreset', name: 'CD', zone: 1, source: 'cd' }],
+      }), api)
+      api.emit('didFinishLaunching')
+      await jest.advanceTimersByTimeAsync(0)
+      const { client } = platform as unknown as { client: { onAnnounced?: () => void } }
+      return {
+        platform,
+        reads: jest.mocked(ConcertClient.prototype.getSource) as unknown as jest.SpyInstance,
+        announce: () => client.onAnnounced?.(),
+        api,
+      }
+    }
+
+    beforeEach(() => {
+      jest.useFakeTimers({ now: 0 })
+    })
+
+    it('is looked for when HomeKit reads a switch, as when the Home app is opened', async () => {
+      const { platform, reads } = await running()
+      await jest.advanceTimersByTimeAsync(READ_REFRESH_GAP_MS)
+      const before = reads.mock.calls.length
+
+      platform.refreshOnRead()
+      platform.refreshOnRead()
+      await jest.advanceTimersByTimeAsync(0)
+      expect(reads).toHaveBeenCalledTimes(before + 1)
+
+      // The Home app reads every tile, and a home hub reads often.
+      platform.refreshOnRead()
+      await jest.advanceTimersByTimeAsync(0)
+      expect(reads).toHaveBeenCalledTimes(before + 1)
+
+      await jest.advanceTimersByTimeAsync(READ_REFRESH_GAP_MS)
+      platform.refreshOnRead()
+      await jest.advanceTimersByTimeAsync(0)
+      expect(reads).toHaveBeenCalledTimes(before + 2)
+    })
+
+    it('is read once the receiver has announced it and gone quiet', async () => {
+      const { reads, announce } = await running()
+      const before = reads.mock.calls.length
+
+      // Turning the volume knob announces every step.
+      for (let step = 0; step < 5; step += 1) {
+        announce()
+        await jest.advanceTimersByTimeAsync(ANNOUNCED_SETTLE_MS - 1)
+      }
+      expect(reads).toHaveBeenCalledTimes(before)
+      await jest.advanceTimersByTimeAsync(1)
+      expect(reads).toHaveBeenCalledTimes(before + 1)
+    })
+
+    it('is not read after Homebridge began to stop', async () => {
+      const { platform, reads, announce, api } = await running()
+      await jest.advanceTimersByTimeAsync(READ_REFRESH_GAP_MS)
+      const before = reads.mock.calls.length
+      announce()
+      api.emit('shutdown')
+      platform.refreshOnRead()
+      await jest.advanceTimersByTimeAsync(ANNOUNCED_SETTLE_MS + READ_REFRESH_GAP_MS)
+      expect(reads).toHaveBeenCalledTimes(before)
+    })
   })
 })

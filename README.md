@@ -21,6 +21,7 @@ Control your **AudioControl Concert XR** receiver (e.g. XR-8S) in Apple HomeKit 
 ### Reliability
 - **LAN control** on TCP port 50000
 - **Polling** (default every 90s) that backs off when the receiver is unreachable
+- **Catches the remote:** the switches are read again when you open the Home app, and when the receiver announces a change
 - **Wake retries** on volume and source, so a Shortcut does not need a fixed wait
 - **Last tap wins.** A newer write stops an older one of the same kind on that zone that is still retrying, so a scene fired during a cold boot cannot be undone by an earlier one. Turning a volume or source switch Off stops its own On if that is still retrying
 - **Failed commands fail in HomeKit.** A switch reports an error when the receiver cannot be reached, or when a volume or source is set while the zone is in standby. It does not show a change that did not happen

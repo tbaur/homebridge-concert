@@ -61,6 +61,7 @@ function createPlatform(source = 'cd', cachedValue = false) {
       },
     },
     requestRefresh: jest.fn(),
+    refreshOnRead: jest.fn(),
     log: {
       info: jest.fn(),
       warn: jest.fn(),
@@ -457,5 +458,29 @@ describe('SourcePresetAccessory', () => {
     await expect(onChar.write(false)).rejects.toBeInstanceOf(FakeHapStatusError)
     await flushDeferredUpdates()
     expect(state.events).toEqual([])
+  })
+
+  it('reads the receiver again when turned Off, in case the switch was out of date', async () => {
+    // The remote selected another input, and this switch still reads On. A tap
+    // in the Home app then sends Off, which must at least correct the tile.
+    const { platform, accessory, onChar } = createPlatform()
+    const client = mockClient({ getSource: jest.fn().mockResolvedValue('cd') })
+    const preset = new SourcePresetAccessory(platform, accessory, client)
+    await preset.refresh('poll')
+
+    await onChar.write(false)
+    expect(platform.requestRefresh).toHaveBeenCalledTimes(1)
+    expect(client.setSource).not.toHaveBeenCalled()
+  })
+
+  it('lets the platform look for a change whenever HomeKit reads the switch', async () => {
+    const { platform, accessory, onChar } = createPlatform()
+    const client = mockClient({ getSource: jest.fn().mockResolvedValue('cd') })
+    const preset = new SourcePresetAccessory(platform, accessory, client)
+    // Also while nothing has been read yet and the answer is No Response.
+    expect(() => onChar.read()).toThrow(FakeHapStatusError)
+    await preset.refresh('poll')
+    expect(onChar.read()).toBe(true)
+    expect(platform.refreshOnRead).toHaveBeenCalledTimes(2)
   })
 })

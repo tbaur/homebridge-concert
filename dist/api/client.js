@@ -90,6 +90,7 @@ class ConcertClient {
     log;
     createConnection;
     onExchange;
+    onAnnounced;
     /** Coalesce concurrent volume queries for the same zone (poll fan-out). */
     volumeQueryInFlight = new Map();
     /** Coalesce concurrent source queries for the same zone (poll fan-out). */
@@ -102,6 +103,8 @@ class ConcertClient {
     session;
     /** The newest HomeKit power-on per zone. Absent once it failed or standby replaced it. */
     powerOnByZone = new Map();
+    /** Data of the last state frame per `command:zone`, to tell a change from a repeat. */
+    lastStateFrames = new Map();
     /** Aborts pending retry sleeps and in-flight requests on shutdown. */
     shutdown = new AbortController();
     isClosed = false;
@@ -128,6 +131,7 @@ class ConcertClient {
         this.log = options.logger ?? {};
         this.createConnection = options.createConnection ?? node_net_1.default.createConnection;
         this.onExchange = options.onExchange;
+        this.onAnnounced = options.onAnnounced;
     }
     /**
      * @throws {RangeError} when an explicit zone is out of range. Silently
@@ -1048,12 +1052,14 @@ class ConcertClient {
         if (!pending?.armed || pending.settled) {
             this.log.debug?.(`Ignoring unsolicited frame cmd=0x${response.command.toString(16)} `
                 + `from ${this.host}:${this.port}`);
+            this.noteUnaskedState(response);
             return false;
         }
         if (response.zone !== pending.zone || !pending.accepted.includes(response.command)) {
             const expected = pending.accepted.map((cmd) => `0x${cmd.toString(16)}`).join('|');
             this.log.debug?.(`Ignoring unmatched frame zone=${response.zone} cmd=0x${response.command.toString(16)} `
                 + `(expected zone=${pending.zone} cmd=${expected})`);
+            this.noteUnaskedState(response);
             return false;
         }
         // An RC5 acknowledgement echoes the system and command bytes it answers.
@@ -1075,8 +1081,30 @@ class ConcertClient {
                 + `${response.command.toString(16)} data=${(0, protocol_1.formatFrame)(response.data)}`);
             return false;
         }
+        this.rememberStateFrame(response);
         this.succeedPending(pending, response);
         return true;
+    }
+    /** Pass on that a state frame nobody asked for says something new. */
+    noteUnaskedState(response) {
+        if (this.rememberStateFrame(response)) {
+            this.onAnnounced?.();
+        }
+    }
+    /**
+     * Remember what a state frame said.
+     *
+     * @returns true when it carries a state and differs from the last one for
+     *   that setting. A second answer to a request that was resent does not.
+     */
+    rememberStateFrame({ command, zone, answerCode, data }) {
+        if (answerCode !== protocol_1.ANSWER_OK || !STATE_COMMANDS.has(command)) {
+            return false;
+        }
+        const key = `${command}:${zone}`;
+        const isNew = this.lastStateFrames.get(key)?.equals(data) !== true;
+        this.lastStateFrames.set(key, Buffer.from(data));
+        return isNew;
     }
     /** Give up on a stream that will never parse. Drops the socket either way. */
     failOversized(session) {
@@ -1206,6 +1234,8 @@ function reconnectReserve(deadline) {
         ? settings_1.RECONNECT_RESERVE_MS
         : 0;
 }
+/** Commands whose answer is the state of a setting. An RC5 echo only repeats a key. */
+const STATE_COMMANDS = new Set([protocol_1.COMMAND_POWER, protocol_1.COMMAND_VOLUME, protocol_1.COMMAND_SOURCE]);
 /** Bytes of an unparseable partial response to include in an error message. */
 const MAX_PARTIAL_RESPONSE_HINT_BYTES = 32;
 /**

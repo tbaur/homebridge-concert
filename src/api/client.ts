@@ -99,6 +99,12 @@ export interface ConcertClientOptions {
    * dialing is not reported. Optional so the client stays usable without signals.
    */
   onExchange?: (result: ExchangeResult) => void
+  /**
+   * The receiver sent a power, volume or input state that nobody asked for and
+   * that differs from the last one seen, as after someone used the remote. It
+   * is only a hint to read again: the frame may also be a late answer.
+   */
+  onAnnounced?: () => void
 }
 
 /** Which receiver setting a write changes. Writes supersede others of the same kind and zone. */
@@ -285,6 +291,7 @@ export class ConcertClient {
   private readonly log: PluginLogger
   private readonly createConnection: typeof net.createConnection
   private readonly onExchange?: (result: ExchangeResult) => void
+  private readonly onAnnounced?: () => void
   /** Coalesce concurrent volume queries for the same zone (poll fan-out). */
   private readonly volumeQueryInFlight = new Map<number, Promise<number>>()
   /** Coalesce concurrent source queries for the same zone (poll fan-out). */
@@ -297,6 +304,8 @@ export class ConcertClient {
   private session?: ControlSession
   /** The newest HomeKit power-on per zone. Absent once it failed or standby replaced it. */
   private readonly powerOnByZone = new Map<number, PowerOnRecord>()
+  /** Data of the last state frame per `command:zone`, to tell a change from a repeat. */
+  private readonly lastStateFrames = new Map<string, Buffer>()
   /** Aborts pending retry sleeps and in-flight requests on shutdown. */
   private readonly shutdown = new AbortController()
   private isClosed = false
@@ -324,6 +333,7 @@ export class ConcertClient {
     this.log = options.logger ?? {}
     this.createConnection = options.createConnection ?? net.createConnection
     this.onExchange = options.onExchange
+    this.onAnnounced = options.onAnnounced
   }
 
   /**
@@ -1427,6 +1437,7 @@ export class ConcertClient {
         `Ignoring unsolicited frame cmd=0x${response.command.toString(16)} `
         + `from ${this.host}:${this.port}`,
       )
+      this.noteUnaskedState(response)
       return false
     }
     if (response.zone !== pending.zone || !pending.accepted.includes(response.command)) {
@@ -1435,6 +1446,7 @@ export class ConcertClient {
         `Ignoring unmatched frame zone=${response.zone} cmd=0x${response.command.toString(16)} `
         + `(expected zone=${pending.zone} cmd=${expected})`,
       )
+      this.noteUnaskedState(response)
       return false
     }
     // An RC5 acknowledgement echoes the system and command bytes it answers.
@@ -1462,8 +1474,32 @@ export class ConcertClient {
       )
       return false
     }
+    this.rememberStateFrame(response)
     this.succeedPending(pending, response)
     return true
+  }
+
+  /** Pass on that a state frame nobody asked for says something new. */
+  private noteUnaskedState(response: ProtocolResponse): void {
+    if (this.rememberStateFrame(response)) {
+      this.onAnnounced?.()
+    }
+  }
+
+  /**
+   * Remember what a state frame said.
+   *
+   * @returns true when it carries a state and differs from the last one for
+   *   that setting. A second answer to a request that was resent does not.
+   */
+  private rememberStateFrame({ command, zone, answerCode, data }: ProtocolResponse): boolean {
+    if (answerCode !== ANSWER_OK || !STATE_COMMANDS.has(command)) {
+      return false
+    }
+    const key = `${command}:${zone}`
+    const isNew = this.lastStateFrames.get(key)?.equals(data) !== true
+    this.lastStateFrames.set(key, Buffer.from(data))
+    return isNew
   }
 
   /** Give up on a stream that will never parse. Drops the socket either way. */
@@ -1612,6 +1648,9 @@ function reconnectReserve(deadline: Deadline): number {
     ? RECONNECT_RESERVE_MS
     : 0
 }
+
+/** Commands whose answer is the state of a setting. An RC5 echo only repeats a key. */
+const STATE_COMMANDS: ReadonlySet<number> = new Set([COMMAND_POWER, COMMAND_VOLUME, COMMAND_SOURCE])
 
 /** Bytes of an unparseable partial response to include in an error message. */
 const MAX_PARTIAL_RESPONSE_HINT_BYTES = 32

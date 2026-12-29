@@ -56,6 +56,20 @@ export const MIN_REFRESH_RATE_SEC = 5
  */
 export const MAX_REFRESH_RATE_SEC = 86_400
 
+/**
+ * Shortest time between two re-reads that HomeKit reads set off.
+ *
+ * Opening the Home app reads every switch at once, and a home hub reads them
+ * now and then, so one walk has to serve them all.
+ */
+export const READ_REFRESH_GAP_MS = 5_000
+
+/**
+ * How long the receiver must be quiet after it announced a change before the
+ * switches are read again. Turning the volume knob announces every step.
+ */
+export const ANNOUNCED_SETTLE_MS = 500
+
 /** Lowest valid TCP port. */
 export const MIN_TCP_PORT = 1
 

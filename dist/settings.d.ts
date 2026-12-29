@@ -41,6 +41,18 @@ export declare const MIN_REFRESH_RATE_SEC = 5;
  * below that leaves the clamp obviously safe.
  */
 export declare const MAX_REFRESH_RATE_SEC = 86400;
+/**
+ * Shortest time between two re-reads that HomeKit reads set off.
+ *
+ * Opening the Home app reads every switch at once, and a home hub reads them
+ * now and then, so one walk has to serve them all.
+ */
+export declare const READ_REFRESH_GAP_MS = 5000;
+/**
+ * How long the receiver must be quiet after it announced a change before the
+ * switches are read again. Turning the volume knob announces every step.
+ */
+export declare const ANNOUNCED_SETTLE_MS = 500;
 /** Lowest valid TCP port. */
 export declare const MIN_TCP_PORT = 1;
 /** Highest valid TCP port. */

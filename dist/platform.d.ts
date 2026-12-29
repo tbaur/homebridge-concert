@@ -34,6 +34,10 @@ export default class ConcertPlatform implements DynamicPlatformPlugin {
     private refreshAllInFlight?;
     /** Reason governing the in-flight walk; a joining poll upgrades it. */
     private refreshAllReason;
+    /** When the last walk over the accessories began. Epoch milliseconds. */
+    private lastRefreshAt;
+    /** Waits for the receiver to stop announcing changes. */
+    private announcedTimer?;
     /** A post-set refresh arrived mid-walk and needs a pass of its own. */
     private refreshAgainWhenDone;
     private stopped;
@@ -137,6 +141,17 @@ export default class ConcertPlatform implements DynamicPlatformPlugin {
      * and a preset set implies the receiver is awake.
      */
     requestRefresh(): void;
+    /**
+     * HomeKit is reading a switch, so re-read the receiver unless that was done
+     * a moment ago.
+     *
+     * The scheduled poll can be 90 seconds behind someone's use of the remote.
+     * HomeKit reads every switch when the Home app is opened, so this corrects
+     * the tiles before they are tapped. The read itself does not wait for it.
+     */
+    refreshOnRead(): void;
+    /** Re-read the receiver once it has stopped announcing changes. */
+    private refreshWhenQuiet;
     /**
      * Kick off a refresh without awaiting it.
      *
