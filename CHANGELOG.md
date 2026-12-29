@@ -2,6 +2,19 @@
 
 All notable changes to this project are documented in this file. This file is maintained automatically by [release-please](https://github.com/googleapis/release-please) based on [Conventional Commits](https://www.conventionalcommits.org).
 
+## [2.2.2](https://github.com/tbaur/homebridge-concert/compare/v2.2.1...v2.2.2) (2026-12-29)
+
+
+### Bug Fixes
+
+* fail a volume or source switch turned On while the zone is in standby ([540a07d](https://github.com/tbaur/homebridge-concert/commit/540a07d4354b690885bb68f3a498855c08d599bf))
+* notice a change made with the remote when the Home app is opened ([540a07d](https://github.com/tbaur/homebridge-concert/commit/540a07d4354b690885bb68f3a498855c08d599bf))
+* report commands that never reached the receiver as failed ([#108](https://github.com/tbaur/homebridge-concert/issues/108)) ([540a07d](https://github.com/tbaur/homebridge-concert/commit/540a07d4354b690885bb68f3a498855c08d599bf))
+* send the volume or source again when its switch already reads On ([540a07d](https://github.com/tbaur/homebridge-concert/commit/540a07d4354b690885bb68f3a498855c08d599bf))
+* show No Response on every switch when setup fails ([540a07d](https://github.com/tbaur/homebridge-concert/commit/540a07d4354b690885bb68f3a498855c08d599bf))
+* stop a pending volume or source change when its switch is turned Off ([540a07d](https://github.com/tbaur/homebridge-concert/commit/540a07d4354b690885bb68f3a498855c08d599bf))
+* stop showing an unread or outdated state after a failed command ([540a07d](https://github.com/tbaur/homebridge-concert/commit/540a07d4354b690885bb68f3a498855c08d599bf))
+
 ## [2.2.1](https://github.com/tbaur/homebridge-concert/compare/v2.2.0...v2.2.1) (2026-12-20)
 
 
