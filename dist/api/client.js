@@ -203,10 +203,12 @@ class ConcertClient {
      * True when the receiver took a power-on so recently that it may be booting.
      *
      * It is known to be there then, even while it answers nothing and a new
-     * connection needs more than one try.
+     * connection needs more than one try. Once the zone has answered that it is
+     * on, silence means what it always does.
      */
     isBooting(zone) {
-        return this.powerOnByZone.get(zone)?.confirmed === true && this.isWaking(zone);
+        const powerOn = this.powerOnByZone.get(zone);
+        return powerOn?.confirmed === true && !powerOn.wasSeenOn && this.isWaking(zone);
     }
     /**
      * True unless something shows that the receiver is gone.
@@ -220,6 +222,12 @@ class ConcertClient {
     isReceiverThere(zone) {
         const dialingMs = this.session === undefined ? 0 : unacceptedMs(this.session);
         return this.isBooting(zone) || this.unacceptedDialMs + dialingMs < settings_1.MIN_DIAL_MS;
+    }
+    /** How much longer the dial in progress has to go unaccepted before it decides. */
+    undecidedDialMs() {
+        return this.session === undefined || this.session.connected
+            ? 0
+            : settings_1.MIN_DIAL_MS - this.unacceptedDialMs - unacceptedMs(this.session);
     }
     /**
      * Start a HomeKit write of `kind` on `zone`, making any earlier one stale.
@@ -312,6 +320,10 @@ class ConcertClient {
         if (error instanceof errors_1.ConnectionError && !error.paused) {
             this.onExchange('unreachable');
         }
+    }
+    /** False once a query got no answer, or nothing accepted a dial, until the receiver is back. */
+    get isAnswering() {
+        return this.rereadBreaker.failures === 0 && this.unacceptedDialMs < settings_1.MIN_DIAL_MS;
     }
     /** A completed exchange proves the receiver is reachable; reset the breaker. */
     noteReachable() {
@@ -618,9 +630,13 @@ class ConcertClient {
      *
      * A booting zone may refuse everything, also a second Power On from a scene
      * that runs while it boots. The power state tells that from a real refusal.
+     * When that cannot be read either, the command is sent again every
+     * {@link WAKE_RETRY_INTERVAL_MS}, as a volume is, except within a HomeKit
+     * write. Only a refused command: one that met silence may have been taken,
+     * and sending it again later would undo someone's use of the remote.
      *
-     * @throws {ConnectionError} when the power state cannot be read, so the
-     *   caller confirms it later instead of reporting a failure
+     * @throws {ConnectionError} when the power state cannot be read in time, so
+     *   the caller confirms it later instead of reporting a failure
      */
     async isPowerSetAnyway(set, refusal) {
         if (set.kind !== 'power' || refusal.answerCode !== protocol_1.ANSWER_INVALID_STATE) {
@@ -632,6 +648,11 @@ class ConcertClient {
         catch (error) {
             if (error instanceof errors_1.ClientClosedError) {
                 throw error;
+            }
+            if ((remainingMs(set.deadline) ?? 0) > settings_1.HOMEKIT_WRITE_BUDGET_MS) {
+                await this.sleep(settings_1.WAKE_RETRY_INTERVAL_MS);
+                await this.setWithVerify(set);
+                return true;
             }
             throw new errors_1.ConnectionError(`${set.label} was refused, and the power state could not be read`, { cause: error, reached: true });
         }
@@ -860,6 +881,11 @@ class ConcertClient {
                 checkError = verifyError;
             }
         }
+        // A dial that got its turn late has not decided yet. HAP waits longer than that.
+        while (this.undecidedDialMs() > 0) {
+            await this.sleep(settings_1.DIAL_CHECK_MS);
+        }
+        this.assertNotClosed();
         const isThere = this.isReceiverThere(set.zone);
         if (isThere === missingAck.reached) {
             throw missingAck;
@@ -1002,9 +1028,12 @@ class ConcertClient {
             this.armAndWrite(session, pending, deadline);
         };
         session.onConnect = onConnect;
+        // At least as long as a write keeps back for it, or it would not show
+        // whether the receiver is there.
+        const connectMs = Math.max(boundedTimeout(this.connectTimeoutMs, deadline), settings_1.RECONNECT_RESERVE_MS - this.unacceptedDialMs);
         pending.connectTimer = setTimeout(() => {
             this.rejectPending(pending, new errors_1.ConnectionError(`Timed out connecting to ${pending.target}`));
-        }, boundedTimeout(this.connectTimeoutMs, deadline));
+        }, connectMs);
         socket.on('connect', onConnect);
         socket.on('data', session.onData);
         socket.on('error', session.onError);

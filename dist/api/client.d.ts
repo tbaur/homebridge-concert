@@ -163,7 +163,8 @@ export declare class ConcertClient {
      * True when the receiver took a power-on so recently that it may be booting.
      *
      * It is known to be there then, even while it answers nothing and a new
-     * connection needs more than one try.
+     * connection needs more than one try. Once the zone has answered that it is
+     * on, silence means what it always does.
      */
     private isBooting;
     /**
@@ -176,6 +177,8 @@ export declare class ConcertClient {
      * before. Dials that were cut short add up, because each one asked again.
      */
     private isReceiverThere;
+    /** How much longer the dial in progress has to go unaccepted before it decides. */
+    private undecidedDialMs;
     /**
      * Start a HomeKit write of `kind` on `zone`, making any earlier one stale.
      *
@@ -215,6 +218,8 @@ export declare class ConcertClient {
      * the breaker returned before dialing.
      */
     private observeExchange;
+    /** False once a query got no answer, or nothing accepted a dial, until the receiver is back. */
+    get isAnswering(): boolean;
     /** A completed exchange proves the receiver is reachable; reset the breaker. */
     private noteReachable;
     /**
@@ -311,9 +316,13 @@ export declare class ConcertClient {
      *
      * A booting zone may refuse everything, also a second Power On from a scene
      * that runs while it boots. The power state tells that from a real refusal.
+     * When that cannot be read either, the command is sent again every
+     * {@link WAKE_RETRY_INTERVAL_MS}, as a volume is, except within a HomeKit
+     * write. Only a refused command: one that met silence may have been taken,
+     * and sending it again later would undo someone's use of the remote.
      *
-     * @throws {ConnectionError} when the power state cannot be read, so the
-     *   caller confirms it later instead of reporting a failure
+     * @throws {ConnectionError} when the power state cannot be read in time, so
+     *   the caller confirms it later instead of reporting a failure
      */
     private isPowerSetAnyway;
     /**

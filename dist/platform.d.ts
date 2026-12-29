@@ -38,6 +38,8 @@ export default class ConcertPlatform implements DynamicPlatformPlugin {
     private lastRefreshAt;
     /** Waits for the receiver to stop announcing changes. */
     private announcedTimer?;
+    /** Follows up a HomeKit read that came too soon after the last walk. */
+    private readTimer?;
     /** A post-set refresh arrived mid-walk and needs a pass of its own. */
     private refreshAgainWhenDone;
     private stopped;
@@ -142,8 +144,8 @@ export default class ConcertPlatform implements DynamicPlatformPlugin {
      */
     requestRefresh(): void;
     /**
-     * HomeKit is reading a switch, so re-read the receiver unless that was done
-     * a moment ago.
+     * HomeKit is reading a switch, so re-read the receiver, now or as soon as
+     * the last walk is {@link READ_REFRESH_GAP_MS} ago.
      *
      * The scheduled poll can be 90 seconds behind someone's use of the remote.
      * HomeKit reads every switch when the Home app is opened, so this corrects

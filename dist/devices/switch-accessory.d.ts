@@ -134,10 +134,10 @@ export declare abstract class SwitchAccessory implements RefreshableAccessory {
     /** True while a set that outlived its HomeKit write is still running. */
     protected get hasPendingSet(): boolean;
     /**
-     * The in-flight background set, if any.
+     * The in-flight background set, if any. Never rejects.
      *
-     * Identity (not just presence) so a deferred wake log can tell “this wake”
-     * from a later write that replaced it.
+     * The set itself (not just its presence) so a deferred wake log can end with
+     * the wake it belongs to.
      */
     protected get pendingBackgroundSet(): Promise<void> | undefined;
     /**

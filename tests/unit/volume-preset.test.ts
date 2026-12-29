@@ -467,6 +467,47 @@ describe('VolumePresetAccessory', () => {
     expect(platform.log.info).not.toHaveBeenCalledWith(NOT_READY_LOG)
   })
 
+  it('leaves no timer behind once the background set has ended', async () => {
+    jest.useFakeTimers()
+    const { platform, accessory, onChar } = createPlatform()
+    const client = mockClient({
+      setVolume: jest.fn().mockRejectedValue(new ConnectionError('no reply', { reached: true })),
+      // As on shutdown.
+      setVolumeWhenReady: jest.fn().mockRejectedValue(new ClientClosedError('Client closed')),
+    })
+    new VolumePresetAccessory(platform, accessory, client)
+
+    await onChar.write(true)
+    await jest.advanceTimersByTimeAsync(0)
+    expect(jest.getTimerCount()).toBe(0)
+  })
+
+  it('keeps the not-ready log of a newer write when the older one ends', async () => {
+    jest.useFakeTimers()
+    const { platform, accessory, onChar } = createPlatform()
+    const finish: (() => void)[] = []
+    let isFirstCurrent = true
+    const client = mockClient({
+      beginWrite: jest.fn()
+        .mockReturnValueOnce({ kind: 'volume', zone: 1, isCurrent: () => isFirstCurrent })
+        .mockReturnValue({ kind: 'volume', zone: 1, isCurrent: () => true }),
+      setVolume: jest.fn().mockRejectedValue(new ConnectionError('no reply', { reached: true })),
+      setVolumeWhenReady: jest.fn(() => new Promise<void>((resolve) => {
+        finish.push(resolve)
+      })),
+    })
+    new VolumePresetAccessory(platform, accessory, client)
+
+    await onChar.write(true)
+    isFirstCurrent = false
+    await onChar.write(true)
+    finish[0]?.()
+    await jest.advanceTimersByTimeAsync(WAKE_NOT_READY_LOG_AFTER_MS)
+    expect(platform.log.info).toHaveBeenCalledWith(NOT_READY_LOG)
+    finish[1]?.()
+    await jest.advanceTimersByTimeAsync(0)
+  })
+
   it('cancels a pending not-ready log when a later write succeeds', async () => {
     jest.useFakeTimers()
     const { platform, accessory, onChar } = createPlatform()

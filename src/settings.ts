@@ -60,7 +60,8 @@ export const MAX_REFRESH_RATE_SEC = 86_400
  * Shortest time between two re-reads that HomeKit reads set off.
  *
  * Opening the Home app reads every switch at once, and a home hub reads them
- * now and then, so one walk has to serve them all.
+ * now and then, so one walk has to serve them all. Reads that come sooner share
+ * one more walk when this time is over.
  */
 export const READ_REFRESH_GAP_MS = 5_000
 
@@ -200,6 +201,9 @@ export const RECONNECT_RESERVE_MS = 1_300
  * what a write keeps back for its dial.
  */
 export const MIN_DIAL_MS = 1_150
+
+/** How often a write that is out of time looks whether the dial has decided. */
+export const DIAL_CHECK_MS = 50
 
 /**
  * Overall budget for a power set, including post-ack verification.

@@ -92,7 +92,7 @@ When you turn a volume or source switch On while the receiver is waking, HomeKit
 
 A command that cannot work fails in HomeKit, and the switch keeps its real value. That happens when the receiver cannot be reached, for example because it has no power, and when you turn a volume or source switch On and the receiver says that the zone is in standby. Turn the power on first. While a switch reports No Response, turning a volume or source switch Off also fails, because the plugin does not know what to go back to.
 
-A power command that a connected receiver does not answer is confirmed in the background for up to 60 seconds. HomeKit shows the new power state meanwhile. If the receiver does not confirm it, the switch goes back in the same way. A receiver that is still booting may refuse a second power On. That counts as done when the zone is already on.
+A power command that a connected receiver does not answer is confirmed in the background for up to 60 seconds. HomeKit shows the new power state meanwhile. If the receiver does not confirm it, the switch goes back in the same way. A receiver that is still booting may refuse a second power On. That counts as done when the zone is already on. If it refuses to say, the command is sent again every 2 seconds.
 
 Every volume or source On is sent, even when the switch already reads On. That reading comes from the last poll, and someone may have used the front panel or the remote since then.
 
@@ -128,7 +128,7 @@ A fatal config error leaves cached switches registered. They report No Response 
 
 The plugin also reads the receiver between polls, so that a change made with the remote or the front panel does not wait up to 90 seconds:
 
-- **When HomeKit reads a switch,** as when you open the Home app. The app gets the last known state at once, and the switches are corrected a moment later. This happens at most once every 5 seconds.
+- **When HomeKit reads a switch,** as when you open the Home app. The app gets the last known state at once, and the switches are corrected a moment later. This happens at most once every 5 seconds. If you open the app sooner than that after the last reading, the switches are corrected as soon as the 5 seconds are over.
 - **When the receiver announces a change** on the open connection. The plugin waits until it has been quiet for half a second, because turning the volume knob announces every step. A receiver that announces nothing is still covered by the other two.
 - **When you turn a volume or source switch Off.** If the switch was out of date, because the remote had already chosen another input, it is corrected right away. Turn it On to select it again.
 

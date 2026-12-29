@@ -110,6 +110,8 @@ export default class ConcertPlatform implements DynamicPlatformPlugin {
   private lastRefreshAt = 0
   /** Waits for the receiver to stop announcing changes. */
   private announcedTimer?: ReturnType<typeof setTimeout>
+  /** Follows up a HomeKit read that came too soon after the last walk. */
+  private readTimer?: ReturnType<typeof setTimeout>
   /** A post-set refresh arrived mid-walk and needs a pass of its own. */
   private refreshAgainWhenDone = false
   private stopped = false
@@ -220,6 +222,7 @@ export default class ConcertPlatform implements DynamicPlatformPlugin {
       this.pollTimer = undefined
     }
     clearTimeout(this.announcedTimer)
+    clearTimeout(this.readTimer)
     this.refreshAllInFlight = undefined
     this.client?.close()
   }
@@ -608,17 +611,31 @@ export default class ConcertPlatform implements DynamicPlatformPlugin {
   }
 
   /**
-   * HomeKit is reading a switch, so re-read the receiver unless that was done
-   * a moment ago.
+   * HomeKit is reading a switch, so re-read the receiver, now or as soon as
+   * the last walk is {@link READ_REFRESH_GAP_MS} ago.
    *
    * The scheduled poll can be 90 seconds behind someone's use of the remote.
    * HomeKit reads every switch when the Home app is opened, so this corrects
    * the tiles before they are tapped. The read itself does not wait for it.
    */
   refreshOnRead(): void {
-    if (Date.now() - this.lastRefreshAt >= READ_REFRESH_GAP_MS) {
+    const waitMs = this.lastRefreshAt + READ_REFRESH_GAP_MS - Date.now()
+    if (waitMs <= 0) {
       this.requestRefresh()
+      return
     }
+    if (this.stopped || this.readTimer !== undefined) {
+      return
+    }
+    // The last walk may be from before a change that was just made.
+    this.readTimer = setTimeout(() => {
+      this.readTimer = undefined
+      // A receiver that does not answer gets no extra connection for this.
+      if (this.refreshAllInFlight === undefined && this.client?.isAnswering === true) {
+        this.requestRefresh()
+      }
+    }, waitMs)
+    this.readTimer.unref?.()
   }
 
   /** Re-read the receiver once it has stopped announcing changes. */
@@ -673,6 +690,9 @@ export default class ConcertPlatform implements DynamicPlatformPlugin {
 
     this.refreshAllReason = reason
     this.lastRefreshAt = Date.now()
+    // This walk serves every read so far.
+    clearTimeout(this.readTimer)
+    this.readTimer = undefined
     this.refreshAllInFlight = this.runRefreshAll().finally(() => {
       this.refreshAllInFlight = undefined
       if (this.refreshAgainWhenDone && !this.stopped) {

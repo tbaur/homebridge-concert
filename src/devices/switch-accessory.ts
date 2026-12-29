@@ -340,10 +340,10 @@ export abstract class SwitchAccessory implements RefreshableAccessory {
   }
 
   /**
-   * The in-flight background set, if any.
+   * The in-flight background set, if any. Never rejects.
    *
-   * Identity (not just presence) so a deferred wake log can tell “this wake”
-   * from a later write that replaced it.
+   * The set itself (not just its presence) so a deferred wake log can end with
+   * the wake it belongs to.
    */
   protected get pendingBackgroundSet(): Promise<void> | undefined {
     return this.backgroundSet

@@ -196,9 +196,6 @@ export abstract class PresetSwitchAccessory extends SwitchAccessory {
     }
     const timer = setTimeout(() => {
       this.wakeNotReadyLogTimer = undefined
-      if (this.pendingBackgroundSet !== pending) {
-        return
-      }
       this.platform.log.info(
         `${this.displayName}: receiver is not ready (check power); `
         + `retrying in the background for up to ${WAKE_RETRY_TIMEOUT_SEC}s`,
@@ -206,6 +203,12 @@ export abstract class PresetSwitchAccessory extends SwitchAccessory {
     }, WAKE_NOT_READY_LOG_AFTER_MS)
     timer.unref?.()
     this.wakeNotReadyLogTimer = timer
+    // Never rejects. A newer write has its own timer by then.
+    void pending.then(() => {
+      if (this.wakeNotReadyLogTimer === timer) {
+        this.clearWakeNotReadyLog()
+      }
+    })
   }
 
   private clearWakeNotReadyLog(): void {
