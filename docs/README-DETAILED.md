@@ -1,6 +1,6 @@
 # homebridge-concert detailed documentation
 
-Install and a short options table live in the [README](../README.md). This page is the rest: every option, how the switches behave while the receiver wakes or drops off the LAN, and the log lines worth searching for.
+The [README](../README.md) shows you how to install the plugin, and has a short table of the options. This page has the rest: every option, how the switches behave while the receiver wakes up or drops off the LAN, and the log lines worth searching for.
 
 ## Table of Contents
 
@@ -54,110 +54,132 @@ Install and a short options table live in the [README](../README.md). This page 
 }
 ```
 
-Only one `Concert` platform block is supported, so one receiver per Homebridge instance. A second block logs `Only one Concert platform is supported per Homebridge` and does not start. A second receiver needs its own Homebridge.
+You can only have one `Concert` platform block, so each Homebridge controls one receiver. A second block logs `Only one Concert platform is supported per Homebridge` and doesn't start. For a second receiver, you need a second Homebridge.
 
 | Option | Required | Description |
 |--------|:--------:|-------------|
-| `name` | ✓ (UI) | Plugin instance name in the Homebridge log. Required by the Homebridge UI form. A hand-edited `config.json` that omits it falls back to `Concert`. |
-| `host` | ✓ | IP address or hostname of the receiver. Do not include a port; use `port`. A value that includes a port is rejected and the plugin will not start. Prefer a static address or a DHCP reservation. |
-| `accessories` | ✓ | Non-empty list of HomeKit switches. |
-| `port` | | TCP control port. Default 50000. A value that is not a valid port logs a warning and falls back to 50000. |
-| `model` | | String shown in HomeKit Accessory Information. Default `AudioControl Concert XR-8S`. Longer than 64 characters, HomeKit truncates it. |
-| `options.refreshRate` | | Seconds between polls. Default 90. Below 5 falls back to 90. Above 86400 is clamped. A non-integer falls back to 90. |
-| `options.pagerdutySignals` | | Write `receiver-offline` to homebridge-pagerduty. Off until turned on. See [PagerDuty](#pagerduty). Needs Node 22.13 or later. |
+| `name` | ✓ (UI) | The name you see in the Homebridge log. The settings form in the Homebridge UI requires it. If you edit `config.json` by hand and leave it out, the plugin uses `Concert`. |
+| `host` | ✓ | The receiver's IP address or hostname. Don't include a port. Use `port` for that. If the value includes a port, the plugin rejects it and doesn't start. Use a static address or a DHCP reservation if you can. |
+| `accessories` | ✓ | The list of HomeKit switches. It needs at least one. |
+| `port` | | The TCP control port. Default 50000. If the value isn't a valid port, the plugin logs a warning and uses 50000. |
+| `model` | | The model you see in HomeKit's Accessory Information. Default `AudioControl Concert XR-8S`. If it's longer than 64 characters, HomeKit cuts it off. |
+| `options.refreshRate` | | How many seconds to wait between polls. Default 90. If you enter less than 5, the plugin uses 90. The most it accepts is 86400, and it uses that if you enter more. If the value isn't a whole number, it uses 90. |
+| `options.pagerdutySignals` | | Tells homebridge-pagerduty when the receiver can't be reached, with the signal `receiver-offline`. It's off until you turn it on. See [PagerDuty](#pagerduty). Needs Node 22.13 or later. |
 
 ### `accessories[]` entries
 
 | Field | Required | Description |
 |-------|:--------:|-------------|
 | `type` | ✓ | `power`, `volumePreset`, or `sourcePreset` |
-| `name` | ✓ | HomeKit display name, 64 characters or fewer. A longer name is rejected and the plugin will not start. Renaming a switch keeps its room and automations |
-| `zone` | | `1` (main, default) or `2`. The XR-4 has no Zone 2 |
-| `volume` | for `volumePreset` | The receiver's volume step, `0`–`99`, the same number it shows. Changing it creates a new accessory |
-| `source` | for `sourcePreset` | An input type from the list below. Case-insensitive. The Homebridge UI offers the uppercase form. `DISPLAY` is Zone 1 only |
+| `name` | ✓ | The name in the Home app, 64 characters or fewer. If it's longer, the plugin rejects it and doesn't start. You can rename a switch and keep its room and automations |
+| `zone` | | `1` (the main zone, and the default) or `2`. The XR-4 has no Zone 2 |
+| `volume` | for `volumePreset` | The receiver's volume step, `0`–`99`, the same number it shows. If you change it, you get a new accessory |
+| `source` | for `sourcePreset` | One of the input types listed below. Upper and lower case both work. The Homebridge UI uses upper case. `DISPLAY` only works on Zone 1 |
 
-Source names: `CD`, `BD`, `AV`, `SAT`, `PVR`, `UHD`, `AUX`, `DISPLAY`, `FM`, `DAB`, `NET`, `STB`, `GAME`, `BT`. These are the receiver's input types. Match the type, even when the front panel shows a different label. `DISPLAY` on Zone 2 is rejected and the plugin will not start.
+Source names: `CD`, `BD`, `AV`, `SAT`, `PVR`, `UHD`, `AUX`, `DISPLAY`, `FM`, `DAB`, `NET`, `STB`, `GAME`, `BT`. These are the receiver's input types, so use the type even if the front panel shows a different label. If you use `DISPLAY` on Zone 2, the plugin rejects it and doesn't start.
 
-Duplicate identity (same type, zone, and volume or source) is rejected at startup. A missing `host`, an empty `accessories` list, an accessory name longer than 64 characters, or `DISPLAY` on Zone 2 is fatal. A bad port or refresh rate is not: the plugin warns and uses the default or the clamp.
+Each of these stops the plugin from starting: two entries with the same type, zone, and volume or source, a missing `host`, an empty `accessories` list, an accessory name longer than 64 characters, or `DISPLAY` on Zone 2. A wrong port or refresh rate doesn't. The plugin logs a warning, and uses the default or the limit.
 
 ## How switches work
 
 | Switch | On means | Set On | Set Off |
 |--------|----------|--------|---------|
-| Power | The zone is powered | Power the zone on | Put the zone into standby |
-| Volume preset | Volume equals the configured step | Jump to that step | The level on the receiver does not change. An On that is still retrying stops. Off means "not at this step" |
-| Source preset | The zone is on the configured input | Select that input | The input does not change. An On that is still retrying stops. Off means "not on this input" |
+| Power | The zone is on | Turns the zone on | Puts the zone into standby |
+| Volume preset | The volume is at the step you chose | Jumps to that step | Doesn't change the level on the receiver. If the switch is still retrying its On, that stops. Off means "not at this step" |
+| Source preset | The zone is on the input you chose | Selects that input | Doesn't change the input. If the switch is still retrying its On, that stops. Off means "not on this input" |
 
-When you turn a volume or source switch On while the receiver is waking, HomeKit shows On, and reads keep reporting On while the plugin tries for up to 60 seconds. If it still fails, the switch goes back to the last value read from the receiver. If nothing has been read yet, it goes back to what HomeKit showed before, and then reports No Response. A volume set counts as done when the receiver reports that level. A source set counts as done when the receiver acknowledges that input's command. Either way, the plugin then re-reads every switch, so a switch whose setting did not take turns Off again.
+If you turn a volume or source switch On while the receiver is waking up, HomeKit shows On, and keeps showing it while the plugin tries for up to 60 seconds. If it still fails, the switch goes back to the last value the plugin read from the receiver. If the plugin hasn't read anything yet, the switch goes back to what HomeKit showed before, and then shows No Response.
 
-A command that cannot work fails in HomeKit, and the switch keeps its real value. That happens when the receiver cannot be reached, for example because it has no power, and when you turn a volume or source switch On and the receiver says that the zone is in standby. Turn the power on first. While a switch reports No Response, turning a volume or source switch Off also fails, because the plugin does not know what to go back to.
+A volume change counts as done when the receiver reports that level. A source change counts as done when the receiver acknowledges the command for that input. Either way, the plugin then reads every switch again, so if the receiver didn't keep a setting, its switch turns Off again.
 
-A power command that a connected receiver does not answer is confirmed in the background for up to 60 seconds. HomeKit shows the new power state meanwhile. If the receiver does not confirm it, the switch goes back in the same way. A receiver that is still booting may refuse a second power On. That counts as done when the zone is already on. If it refuses to say, the command is sent again every 2 seconds.
+If a command can't work, it fails in HomeKit and the switch keeps its real value. That happens when the receiver can't be reached, for example because it has no power. It also happens when you turn a volume or source switch On and the receiver says that the zone is in standby, so turn the power on first. While a volume or source switch shows No Response, turning it Off fails too, because the plugin doesn't know what to go back to.
 
-Every volume or source On is sent, even when the switch already reads On. That reading comes from the last poll, and someone may have used the front panel or the remote since then.
+If the receiver is connected but doesn't answer a power command, the plugin keeps checking in the background for up to 60 seconds. HomeKit shows the new power state in the meantime. If the receiver doesn't confirm it, the switch goes back in the same way as above.
 
-Turning one preset On re-reads the others, so two volume levels or two inputs are never both On.
+A receiver that's still booting may refuse a second power On. If the zone is already on, that counts as done. If the receiver refuses to say whether it's on, the plugin sends the command again every 2 seconds.
 
-The last switch you turn On wins. If a volume or source switch is still retrying while the receiver wakes and you turn On another one of the same kind on the same zone, the earlier one stops. The same applies to the power switch: turning it Off while an earlier On is still being confirmed stops that On. Putting a zone into standby also stops any volume or input still retrying on that zone. Turning a volume or source switch Off stops its own On if that is still retrying, and leaves the other switches alone.
+The plugin sends every volume or source On, even if the switch already says On. What the switch says comes from the last poll, and someone may have used the front panel or the remote since then.
 
-Accessory Information shows manufacturer AudioControl, the configured model, this plugin's version as the firmware revision, and a serial number generated once and stored in the Homebridge accessory cache. Clearing that cache issues new serial numbers.
+When you turn one preset On, the plugin reads the others again, so two volume levels or two inputs never stay On together.
+
+The last switch you turn On wins. If a volume or source switch is still retrying while the receiver wakes up, and you turn On another one of the same kind on the same zone, the earlier one stops. The power switch works the same way: if you turn it Off while an earlier On is still being confirmed, that On stops.
+
+Putting a zone into standby also stops any volume or input that's still retrying on that zone. Turning a volume or source switch Off stops its own On, if that's still retrying, and leaves the other switches alone.
+
+In Accessory Information, you see AudioControl as the manufacturer, the model you configured, this plugin's version as the firmware revision, and a serial number. The plugin makes up the serial number once and saves it in the Homebridge accessory cache. If you clear that cache, you get new serial numbers.
 
 ## Zones and inputs
 
-Each switch targets Zone 1 or Zone 2. Zone 1 is the default.
+Each switch controls Zone 1 or Zone 2. If you don't choose a zone, it's Zone 1.
 
-`DISPLAY` is Zone 1 only. The XR-4 has no Zone 2, so use Zone 1 switches only on that model.
+`DISPLAY` only works on Zone 1. The XR-4 has no Zone 2, so use only Zone 1 switches on that model.
 
-Zone 2 can report "follow Zone 1". The plugin reads Zone 1 and uses that input, so a Zone 2 source switch still tracks the input you hear.
+Zone 2 can report "follow Zone 1". When it does, the plugin reads Zone 1 and uses that input, so a Zone 2 source switch still matches the input you hear.
 
-Match `source` to the receiver's input type, for example `CD`, even when the front panel shows a different label.
+Set `source` to the receiver's input type, such as `CD`, even if the front panel shows a different label.
 
 ## Accessory identity
 
-A switch's identity is its type, zone, and volume or source. The receiver's address is not part of it. Changing `host` or `port` after a DHCP lease moves keeps the same HomeKit accessories, rooms, scenes, and automations. The log records the address change.
+The plugin recognizes a switch by its type, its zone, and its volume or source. The receiver's address isn't part of that. So if DHCP gives the receiver a new address and you change `host` or `port`, you keep the same HomeKit accessories, rooms, scenes, and automations. The log tells you that the address changed.
 
-An older version of this plugin did include the address in the identity. Those cached switches are adopted on upgrade rather than replaced.
+An older version of this plugin did use the address. When you upgrade from it, the plugin takes over those cached switches instead of replacing them.
 
-Renaming a switch is applied in place. Changing a preset's `volume` or `source` creates a new accessory and removes the old one, so that switch loses its room, scenes, and automations. Change a preset value only when you are ready to place it again in the Home app.
+If you rename a switch, everything else about it stays the same. If you change a preset's `volume` or `source`, the plugin creates a new accessory and removes the old one, so that switch loses its room, scenes, and automations. Only change a preset's value when you're ready to set it up in the Home app again.
 
-A fatal config error leaves cached switches registered. They report No Response until the config is valid and Homebridge is restarted. Unregistering them would drop rooms and automations that fixing a typo cannot restore.
+If a mistake in your config stops the plugin from starting, your cached switches stay registered. They show No Response until you fix the config and restart Homebridge. If the plugin removed them, you'd lose rooms and automations that you can't get back by fixing a typo.
 
 ## Polling, wake, and No Response
 
-`refreshRate` is how often the plugin reads the receiver. Power is read first. Presets of the same kind on the same zone share one request: all volume presets on Zone 1 share one volume read, and all source presets on Zone 1 share one source read. A poll that is still running when the next tick fires is not started twice.
+`refreshRate` decides how often the plugin reads the receiver. It reads the power first. Presets of the same kind on the same zone share one request, so all volume presets on Zone 1 share one volume read, and all source presets on Zone 1 share one source read. If a poll is still running when the next one is due, the plugin doesn't start a second one.
 
-The plugin also reads the receiver between polls, so that a change made with the remote or the front panel does not wait up to 90 seconds:
+The plugin also reads the receiver between polls, so you don't have to wait up to 90 seconds to see a change made with the remote or the front panel:
 
-- **When HomeKit reads a switch,** as when you open the Home app. The app gets the last known state at once, and the switches are corrected a moment later. This happens at most once every 5 seconds. If you open the app sooner than that after the last reading, the switches are corrected as soon as the 5 seconds are over.
-- **When the receiver announces a change** on the open connection. The plugin waits until it has been quiet for half a second, because turning the volume knob announces every step. A receiver that announces nothing is still covered by the other two.
-- **When you turn a volume or source switch Off.** If the switch was out of date, because the remote had already chosen another input, it is corrected right away. Turn it On to select it again.
+- **When HomeKit reads a switch,** such as when you open the Home app. The app gets the last known state at once, and the plugin corrects the switches a moment later. It does this at most once every 5 seconds. If you open the app sooner than that after the last reading, the switches are corrected as soon as the 5 seconds are over.
+- **When the receiver announces a change** on the open connection. The plugin waits until the receiver has been quiet for half a second, because turning the volume knob announces every step. If your receiver doesn't announce anything, the other two still work.
+- **When you turn a volume or source switch Off.** If the switch was out of date, because someone had already chosen another input with the remote, the plugin corrects it right away. Turn it On to select your input again.
 
-Volume and source polls are skipped, and the presets report Off, while the zone was last seen in standby. A zone with presets but no power switch still gets its power read on every poll, so its presets know when it is in standby. That memory expires after 5 minutes, so a receiver that was unplugged in standby still reaches No Response instead of reporting Off forever.
+If the zone was in standby when the plugin last read its power, the plugin skips the volume and source polls, and the presets show Off. If a zone has presets but no power switch, the plugin still reads its power on every poll, so that the presets know when it's in standby.
 
-The receiver sometimes drops a request without replying. A request with no reply after 1 second is sent again on the same connection. If nothing answers for 5 seconds, the plugin opens a new connection and tries the query once more. Both are part of the same poll. If you tap a switch while a query waits like that, the query gives way within 1.5 seconds, the command goes first, and the query is repeated after it.
+The plugin forgets that a zone was in standby after 5 minutes. So if you unplug the receiver while it's in standby, the presets still change to No Response, and don't say Off forever.
 
-Until the first successful read, a switch reports No Response rather than a guessed value. One failed poll keeps the last known state. Three failed polls in a row report No Response again. A read that the Home app set off does not count, unless a poll came due while it was running. The first failure in a streak is a warning. Later ones stay at debug for an hour, then warn again, so a receiver that is down for days does not fill the log and does not disappear from it.
+The receiver sometimes drops a request and doesn't reply. If there's no reply after 1 second, the plugin sends the request again on the same connection. If nothing answers for 5 seconds, it opens a new connection and tries the query once more. Both are part of the same poll.
 
-After repeated connection failures, polling pauses instead of dialing an absent receiver every tick. The pause starts at 30 seconds and doubles, up to 10 minutes. Only scheduled polls start or lengthen the pause. Opening the Home app during an outage does not, so it does not delay the PagerDuty page. The reads that it sets off get a pause of their own, on the same schedule, so that they do not open one connection after another to a receiver that says nothing. A HomeKit set still tries. Both pauses end when a query or a set gets any reply, including a rejected command.
+If you tap a switch while a query is waiting like that, the query gives way within 1.5 seconds. Your command goes first, and the plugin repeats the query after it.
 
-A volume or source On retries every 2 seconds for up to 60 seconds while the receiver returns "invalid command in current state", which is normal for the first 15–20 seconds of a cold boot. If it is still refusing after 30 seconds, the log says the receiver is not ready and that retries continue. A Shortcut can turn the switches On without a fixed Wait. This applies for a minute after the power switch was turned On, unless the zone has come on and gone back to standby since, and whenever the receiver says that the zone is on. When it says the zone is in standby, the volume or source On fails at once. A receiver that is there but says nothing, or refuses that question too, for example because someone just turned it on with the remote, gets the full 60 seconds as well.
+Until the first successful read, a switch shows No Response instead of a guess. After one failed poll, it keeps the last known state. After three failed polls in a row, it shows No Response again. A read that the Home app caused doesn't count, unless a poll came due while it was running.
 
-Connect and response waits are 5 seconds each. A stalled receiver cannot hold the poll open past those limits.
+When polls start to fail, the first failure is a warning in the log. Later ones only show up in debug mode for an hour, and then there's another warning. That way, a receiver that can't be reached for days doesn't fill the log, but the log still mentions it.
+
+After repeated connection failures, polling pauses, so that the plugin doesn't try to connect at every poll to a receiver that isn't there. The first pause is 30 seconds, and each later one is twice as long as the one before, up to 10 minutes. If you use a switch during a pause, the plugin still tries to send your command.
+
+Only scheduled polls start this pause or make it longer. Opening the Home app during an outage doesn't, so it can't delay the PagerDuty page. The reads that the Home app causes have a pause of their own, on the same schedule, so that they don't open one connection after another to a receiver that says nothing. Both pauses end when a query or a command gets any reply, even if the receiver rejects it.
+
+If the receiver answers a volume or source On with "invalid command in current state", the plugin tries again every 2 seconds for up to 60 seconds. That answer is normal for the first 15–20 seconds of a cold boot. If the receiver still refuses after 30 seconds, the log says that the receiver isn't ready and that the plugin keeps trying. This means a Shortcut can turn the switches On without a fixed Wait.
+
+The plugin keeps trying in these cases:
+
+- You turned the power switch On less than a minute ago, and the zone hasn't come on and gone back to standby since then.
+- The receiver says that the zone is on.
+- The receiver is there but says nothing, or refuses to say whether the zone is on, for example because someone just turned it on with the remote. It gets the full 60 seconds as well.
+
+If none of these is true and the receiver says that the zone is in standby, the volume or source On fails at once.
+
+The plugin waits up to 5 seconds for a connection, and just as long for a response. A receiver that hangs can't hold up a poll past those limits.
 
 ## Example shortcut
 
-Typical listen shortcut:
+A typical Shortcut for listening to music:
 
 1. If **XR-8S Power** is Off, turn it On.
-2. If **XR-8S Source** is Off, turn it On. That selects the configured input and retries while the receiver wakes.
-3. If **XR-8S Volume** is Off, turn it On. That sets the configured level and retries while the receiver wakes.
+2. If **XR-8S Source** is Off, turn it On. That selects your input, and keeps trying while the receiver wakes up.
+3. If **XR-8S Volume** is Off, turn it On. That sets your volume, and keeps trying while the receiver wakes up.
 4. Start playback on that source.
 
-Shutdown: turn **XR-8S Power** Off. That is standby, not a fault. Volume and source presets then report Off.
+To shut down, turn **XR-8S Power** Off. That puts the receiver into standby, which isn't a fault. The volume and source presets then show Off.
 
 ## Logs
 
-Startup:
+When Homebridge starts:
 
 ```text
 [Concert] Initializing Concert platform
@@ -170,9 +192,9 @@ Startup:
 [Concert] XR-8S Volume: OFF (level 40, initial)
 ```
 
-`Platform ready` means setup is finished. The `(initial)` lines follow, one per accessory, once the first read of the receiver answers. If no accessory could be set up, nothing is polled and `Platform ready` is not logged.
+`Platform ready` means that setup is finished. After it, you see one `(initial)` line for each accessory, once the receiver has answered the first read. If no accessory could be set up, the plugin doesn't poll anything and doesn't log `Platform ready`.
 
-A listen shortcut:
+When you run a Shortcut for listening to music:
 
 ```text
 [Concert] XR-8S Power: ON
@@ -180,7 +202,7 @@ A listen shortcut:
 [Concert] XR-8S Volume: SET 57
 ```
 
-The receiver changed from the remote or the front panel:
+When someone uses the remote or the front panel:
 
 ```text
 [Concert] XR-8S Power: STANDBY (external)
@@ -190,13 +212,13 @@ The receiver changed from the remote or the front panel:
 
 The first read after a restart says `(initial)` instead of `(external)`.
 
-Still waking, 30 seconds after a volume or source On:
+When the receiver is still waking up, 30 seconds after you turned a volume or source On:
 
 ```text
 [Concert] XR-8S Volume: receiver is not ready (check power); retrying in the background for up to 60s
 ```
 
-The receiver is not answering. The first failure is a warning. On the third, the switch reports No Response. Later failures in the same streak are logged at debug, including the ones that say polling is paused, and warn again after an hour:
+When the receiver doesn't answer, the first failure is a warning. On the third, the switch shows No Response. You only see the later failures in debug mode, including the ones that say polling is paused, and then there's another warning after an hour:
 
 ```text
 [Concert] XR-8S Power: poll failed: Timed out connecting to 198.51.100.50:50000 zone 1
@@ -205,16 +227,16 @@ The receiver is not answering. The first failure is a warning. On the third, the
 [Concert] XR-8S Power: poll recovered
 ```
 
-The third line is a debug line. It shows up as a warning only on a switch whose first failure in the streak was a paused poll.
+The third line is a debug line. It only shows up as a warning if polling was already paused when that switch's polls started to fail, or if polling is paused when the next hourly warning is due.
 
-A command the receiver rejected, which is not the same as unreachable:
+When the receiver rejects a command, which isn't the same as a receiver that can't be reached:
 
 ```text
 [Concert] XR-8S Volume: poll failed: volume query rejected: 0x85 (invalid command in current state)
 [Concert] XR-8S Volume: SET 57 did not complete: volume set rejected: 0x85 (invalid command in current state)
 ```
 
-A command that failed. HomeKit shows an error for it:
+When a command fails and HomeKit shows an error for it:
 
 ```text
 [Concert] XR-8S Power: set failed: Timed out connecting to 198.51.100.50:50000 zone 1
@@ -222,7 +244,7 @@ A command that failed. HomeKit shows an error for it:
 [Concert] XR-8S Volume: set failed: zone 1 is in standby; turn it on first (cause: volume set rejected: 0x85 (invalid command in current state))
 ```
 
-Config that will not start:
+When your config has a mistake and the plugin doesn't start:
 
 ```text
 [Concert] host is required (IP address or hostname of the AudioControl Concert receiver).
@@ -230,49 +252,49 @@ Config that will not start:
 [Concert] 3 cached accessory(ies) will report No Response until the configuration is corrected.
 ```
 
-The host in these lines is the one in your config. The examples use `198.51.100.50`.
+The host in these lines is the one from your config. The examples use `198.51.100.50`. Before you post a log in public, read [what to remove from it](../SECURITY.md#configuration-handling).
 
 ## PagerDuty
 
-This plugin can page through [homebridge-pagerduty](https://github.com/tbaur/homebridge-pagerduty) when the receiver cannot be reached. It needs Node 22.13 or later. The setting is off until you turn it on.
+When the receiver can't be reached, this plugin can page you through [homebridge-pagerduty](https://github.com/tbaur/homebridge-pagerduty). It needs Node 22.13 or later, and it's off until you turn it on.
 
-On Node older than 22.13 the plugin still starts. With the setting on, it still logs `homebridge-pagerduty support is enabled (receiver-offline)` before the first poll. The version check happens the first time a signal would be written. The log then says `PagerDuty signals need Node 22.13 or later; not writing signals`, and signals are skipped. The switches keep working.
+On a Node version older than 22.13, the plugin still starts and your switches keep working. If the setting is on, you still see `homebridge-pagerduty support is enabled (receiver-offline)` in the log before the first poll, because the plugin only checks the version when it first has a signal to write. The log then says `PagerDuty signals need Node 22.13 or later; not writing signals`, and the plugin skips the signals.
 
-1. Turn on **Send Signals to PagerDuty** (`options.pagerdutySignals`) next to Refresh Rate.
+1. Turn on **Send Signals to PagerDuty** (`options.pagerdutySignals`), next to Refresh Rate.
 2. Restart Homebridge.
-3. In homebridge-pagerduty's settings, allow homebridge-concert to page, save, and restart Homebridge again. [Signals from other plugins](https://github.com/tbaur/homebridge-pagerduty/blob/main/docs/SIGNALS.md#let-a-plugin-page) explains each step and what else you can set for each signal.
+3. In the homebridge-pagerduty settings, allow homebridge-concert to page, save, and restart Homebridge again. [Signals from other plugins](https://github.com/tbaur/homebridge-pagerduty/blob/main/docs/SIGNALS.md#let-a-plugin-page) explains each step, and what else you can set for each signal.
 
 | Signal | Severity | Active when |
 | --- | --- | --- |
-| `receiver-offline` | error | 3 poll cycles in a row dialed the receiver and got no reply |
+| `receiver-offline` | error | 3 poll cycles in a row tried to reach the receiver and got no reply |
 
-A poll cycle counts once for the receiver, however many switches failed in it. The one automatic retry of a silent query is inside that cycle, so a single silent request does not page. A cycle that fails only because polling was already paused does not count.
+A poll cycle counts once for the receiver, no matter how many switches failed in it. When a query gets no answer, the plugin retries it once, and that's part of the same cycle, so a single request without an answer doesn't page you. A cycle doesn't count if it only failed because polling was already paused.
 
-Standby is a reply. A command the receiver rejects is a reply. Either one clears the page. The summary does not include the host or a switch name: "Homebridge has not reached the Concert receiver. Its switches may show No Response."
+If the receiver says that it's in standby, or rejects a command, that's still a reply, and it clears the page. The summary doesn't include the host or the name of a switch. It says: "Homebridge has not reached the Concert receiver. Its switches may show No Response."
 
-At startup the plugin logs one line, `homebridge-pagerduty support is enabled (receiver-offline)`, before the first poll. It is not logged when the setting is off or when startup validation failed. On Node older than 22.13 that line can still appear; the skip is logged on the first write, as described above. Shutdown closes the store and does not clear the signal.
+At startup, the plugin logs one line, `homebridge-pagerduty support is enabled (receiver-offline)`, before the first poll. You don't see it if the setting is off, or if your config has a mistake that stops the plugin. You can still see it on Node older than 22.13. In that case, the log tells you about the skipped signals at the first write, as described above. When Homebridge shuts down, the plugin closes the signal store but doesn't clear the signal.
 
 ## Troubleshooting
 
 1. **Control** must be **IP**, not RS232.
-2. **Standby Mode** must be **IP and HDMI ON**, or the receiver will not answer while it is in standby.
-3. Confirm the host and port `50000` in the receiver's Network menu.
-4. Volume and source presets report Off while the zone is in standby, and turning one On fails with an error in the Home app. Power on first.
-5. Match `source` to the receiver's input type, for example `CD`, even when the front panel shows a different label. `DISPLAY` is Zone 1 only.
-6. Restart Homebridge after any config change, including a new switch.
-7. **No Response on every switch, with `Invalid configuration; plugin will not start until it is corrected.`** The log line above that one names the field. Fix it and restart. The switches stay in their rooms.
-8. **No Response right after a restart, with no config error.** Normal until the first poll. The plugin does not guess a state.
-9. **Polling goes quiet.** After repeated connection failures the plugin pauses instead of dialing an absent receiver every tick. A HomeKit set still tries. One success resumes polling. The pause line is `unreachable for N consecutive queries; pausing polls`.
-10. **A Shortcut turns power On and the volume switch does not follow.** The receiver often refuses volume and input for 15–20 seconds after power-on. The plugin retries for 60 seconds. The `receiver is not ready` line means that wait is still running.
-11. **The receiver's address changed.** Update `host`. Existing switches stay. The log says `receiver address changed`.
-12. **A preset disappeared from its room after a config edit.** Changing `volume` or `source` publishes a new accessory. Renaming does not.
-13. **Paging never happens.** Signals need Node 22.13 or later, homebridge-pagerduty installed, and homebridge-concert allowed in that plugin's settings. On an older Node 22 the startup line can still say support is enabled. The first time a signal would be written, the log says `PagerDuty signals need Node 22.13 or later; not writing signals`. The switches keep working.
+2. **Standby Mode** must be **IP and HDMI ON**. Otherwise, the receiver doesn't answer while it's in standby.
+3. Check the host and port `50000` in the receiver's Network menu.
+4. Volume and source presets show Off while the zone is in standby. If you turn one On, you get an error in the Home app, so turn the power on first.
+5. Set `source` to the receiver's input type, such as `CD`, even if the front panel shows a different label. `DISPLAY` only works on Zone 1.
+6. Restart Homebridge after every config change, even if you only add a switch.
+7. **No Response on every switch, with `Invalid configuration; plugin will not start until it is corrected.`** The log line above that one says which field is wrong. Fix it and restart. Your switches stay in their rooms.
+8. **No Response right after a restart, with no config error.** That's normal until the first poll. The plugin doesn't guess a state.
+9. **Polling goes quiet.** After repeated connection failures, the plugin pauses, so that it doesn't try to connect at every poll to a receiver that isn't there. If you use a switch, the plugin still tries. The first reply starts polling again. The log line for the pause is `unreachable for N consecutive queries; pausing polls`.
+10. **A Shortcut turns power On and the volume switch doesn't follow.** The receiver often refuses volume and input for 15–20 seconds after power-on. The plugin keeps trying for 60 seconds. If you see the `receiver is not ready` line, it's still trying.
+11. **The receiver's address changed.** Update `host`. You keep your switches. The log says `receiver address changed`.
+12. **A preset disappeared from its room after a config edit.** If you change `volume` or `source`, you get a new accessory. If you only rename the switch, you don't.
+13. **Paging never happens.** You need Node 22.13 or later, homebridge-pagerduty has to be installed, and homebridge-concert has to be allowed in that plugin's settings. On an older Node 22, the startup line can still say that support is enabled. The first time the plugin has a signal to write, the log says `PagerDuty signals need Node 22.13 or later; not writing signals`. The switches keep working.
 
 ## Related docs
 
-- [README](../README.md): install and the short options table
-- [FEATURES.md](FEATURES.md): feature checklist
-- [PROTOCOL.md](PROTOCOL.md): the automation command catalog, including commands this plugin does not expose
+- [README](../README.md): how to install the plugin, and the short table of options
+- [FEATURES.md](FEATURES.md): a checklist of what the plugin can do
+- [PROTOCOL.md](PROTOCOL.md): the receiver's automation commands, including the ones that this plugin doesn't use
 - [DEVELOPMENT.md](../DEVELOPMENT.md)
 - [SECURITY.md](../SECURITY.md)
 
