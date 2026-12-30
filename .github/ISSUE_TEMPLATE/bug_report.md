@@ -34,11 +34,13 @@ What happened instead?
 
 ## Logs
 
+Paste only the lines from this plugin, with the receiver's address replaced by `198.51.100.50`. Homebridge prints your HomeKit setup code when it starts, so don't paste that part. Remove your username from any file path, and change every switch name that you don't want to share.
+
 <details>
 <summary>Click to expand logs</summary>
 
 ```
-Paste the log here
+Paste relevant logs here
 ```
 
 </details>

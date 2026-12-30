@@ -90,7 +90,7 @@ Each of these stops the plugin from starting: two entries with the same type, zo
 
 If you turn a volume or source switch On while the receiver is waking up, HomeKit shows On, and keeps showing it while the plugin tries for up to 60 seconds. If it still fails, the switch goes back to the last value the plugin read from the receiver. If the plugin hasn't read anything yet, the switch goes back to what HomeKit showed before, and then shows No Response.
 
-A volume change is done when the receiver reports that level. A source change is done when the receiver acknowledges the command for that input. Either way, the plugin then reads every switch again, so if a setting didn't take, its switch turns Off again.
+A volume change counts as done when the receiver reports that level. A source change counts as done when the receiver acknowledges the command for that input. Either way, the plugin then reads every switch again, so if the receiver didn't keep a setting, its switch turns Off again.
 
 If a command can't work, it fails in HomeKit and the switch keeps its real value. That happens when the receiver can't be reached, for example because it has no power. It also happens when you turn a volume or source switch On and the receiver says that the zone is in standby, so turn the power on first. While a volume or source switch shows No Response, turning it Off fails too, because the plugin doesn't know what to go back to.
 
@@ -148,7 +148,7 @@ If you tap a switch while a query is waiting like that, the query gives way with
 
 Until the first successful read, a switch shows No Response instead of a guess. After one failed poll, it keeps the last known state. After three failed polls in a row, it shows No Response again. A read that the Home app caused doesn't count, unless a poll came due while it was running.
 
-When polls start to fail, the first failure is a warning in the log. Later ones only show up in debug mode for an hour, and then there's another warning. That way, a receiver that's off for days doesn't fill the log, but it doesn't disappear from it either.
+When polls start to fail, the first failure is a warning in the log. Later ones only show up in debug mode for an hour, and then there's another warning. That way, a receiver that can't be reached for days doesn't fill the log, but the log still mentions it.
 
 After repeated connection failures, polling pauses, so that the plugin doesn't try to connect at every poll to a receiver that isn't there. The first pause is 30 seconds, and each later one is twice as long as the one before, up to 10 minutes. If you use a switch during a pause, the plugin still tries to send your command.
 
@@ -227,7 +227,7 @@ When the receiver doesn't answer, the first failure is a warning. On the third, 
 [Concert] XR-8S Power: poll recovered
 ```
 
-The third line is a debug line. It only shows up as a warning if polling was already paused at the first failure for that switch, or if it's paused when the next hourly warning is due.
+The third line is a debug line. It only shows up as a warning if polling was already paused when that switch's polls started to fail, or if polling is paused when the next hourly warning is due.
 
 When the receiver rejects a command, which isn't the same as a receiver that can't be reached:
 
@@ -252,7 +252,7 @@ When your config has a mistake and the plugin doesn't start:
 [Concert] 3 cached accessory(ies) will report No Response until the configuration is corrected.
 ```
 
-The host in these lines is the one from your config. The examples use `198.51.100.50`.
+The host in these lines is the one from your config. The examples use `198.51.100.50`. Before you post a log in public, read [what to remove from it](../SECURITY.md#configuration-handling).
 
 ## PagerDuty
 

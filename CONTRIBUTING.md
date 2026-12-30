@@ -99,7 +99,7 @@ Please use the GitHub issue template, and include:
 - Your Concert platform block, with the host replaced by `198.51.100.50`
 - How to reproduce the problem
 - What you expected, and what happened instead
-- The log lines that belong to the problem
+- The log lines that belong to the problem, after you remove what [SECURITY.md](SECURITY.md#configuration-handling) lists
 
 ## Feature Requests
 

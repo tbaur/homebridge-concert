@@ -1,6 +1,6 @@
 # Releasing
 
-[release-please](https://github.com/googleapis/release-please) makes the releases. It works out the version, `CHANGELOG.md`, the git tag, the GitHub Release, and `npm publish` from the commit messages, so don't edit or run any of those by hand.
+[release-please](https://github.com/googleapis/release-please) makes the releases. The version, `CHANGELOG.md`, the git tag, the GitHub Release, and `npm publish` all come from the commit messages, so don't edit or run any of those by hand.
 
 ## Flow
 
@@ -61,7 +61,7 @@ gh api -X POST repos/tbaur/homebridge-concert/actions/runs/<RUN_ID>/approve
 - You have to do this for every release, and again each time release-please updates an open Release PR.
 - **If you merge without approving, the runs turn red.** They show up as `failure`, with no jobs and no logs. Nothing is broken. It only means that nobody approved them.
 
-GitHub added this step when it [changed how pull requests from bots work](https://github.blog/changelog/2026-06-11-bot-created-pull-requests-can-run-workflows-if-approved/), and it reached this repository in late August 2026. It applies to branches in the same repository too, not just to forks, and there's no setting to turn it off. The only way around it is to open the Release PR as somebody else, which needs a GitHub App or a PAT. Neither is set up here, and approving each release is less work.
+GitHub added this step when it [changed how pull requests from bots work](https://github.blog/changelog/2026-06-11-bot-created-pull-requests-can-run-workflows-if-approved/), and it reached this repository in late August 2026. It applies to branches in the same repository too, not just to forks, and the repository has no setting to turn it off. The only way around it is to open the Release PR as somebody else, which needs a GitHub App or a PAT. Neither is set up here, and approving each release is less work.
 
 ## Branch protection
 
