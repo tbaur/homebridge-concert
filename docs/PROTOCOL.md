@@ -1,27 +1,27 @@
 # AudioControl X/XR automation protocol
 
-Reference for the binary IP/RS232 control surface used by AudioControl Concert XR (and related X-series) units. This plugin implements a subset; the rest is catalogued so future HomeKit accessories can be added without re-hunting vendor PDFs.
+This page describes the binary protocol that AudioControl Concert XR units, and related X-series units, use for control over IP and RS232. The plugin uses a part of it. The rest is listed here so that you can add HomeKit accessories later without searching through the vendor PDFs again.
 
 ## Provenance
 
-- **Source of truth:** AudioControl’s official serial/IP protocol document (linked from Concert XR product pages at [audiocontrol.com](https://www.audiocontrol.com)).
-- **Owner’s manual:** [Concert XR series user manual](pdf/concert-xr-series-user-manual.pdf) ([original](https://archive.audiocontrol.com/downloads/home/current/concert-xr-series/concert-xr-series-user-manual.pdf)). Its *Automation Integration* section covers IP control on port 50000 and the RS232 settings (38,400 baud, 8N1, no flow control). The *General Setup* menu covers **Control** (IP or RS232) and **Standby Mode** (Low Power, or IP and HDMI ON). The command set itself is in the separate protocol document.
-- **Full command reference:** [Arcam AVR5/AVR10/AVR20/AVR30/AV40 serial and IP protocol](pdf/arcam-avr5-10-20-30-av40-rs232-ip-protocol.pdf) (SH289E, 7 Oct 2021, [original](https://www.arcam.co.uk/ugc/tor/avr5/Custom%20Installation%20Notes/RS232_5_10_20_30_40_SH289E_E_07Oct21.pdf)). AudioControl does not publish its own copy; its product pages offer an Excel automation table instead. The Concert XR uses the same platform and framing, and the codes this plugin has verified on an XR-8S match this document: power `0x00`, RC5 `0x08`, volume `0x0D`, current source `0x1D`, and answer code `0x85`. It also documents the RC5 code set, AMX Duet discovery, and the note that an RC5 command usually triggers an extra status message.
-- **Family framing:** The same `0x21 … 0x0D` request/response layout appears on sibling Harman/Arcam-class receivers. Many command codes below are documented from that family and **must be verified on Concert XR** before shipping new HomeKit features.
+- **Source of truth:** AudioControl's official serial/IP protocol document. The Concert XR product pages at [audiocontrol.com](https://www.audiocontrol.com) link to it.
+- **Owner's manual:** [Concert XR series user manual](pdf/concert-xr-series-user-manual.pdf) ([original](https://archive.audiocontrol.com/downloads/home/current/concert-xr-series/concert-xr-series-user-manual.pdf)). Its *Automation Integration* section covers IP control on port 50000 and the RS232 settings (38,400 baud, 8N1, no flow control). The *General Setup* menu has **Control** (IP or RS232) and **Standby Mode** (Low Power, or IP and HDMI ON). The commands themselves are in the separate protocol document.
+- **Full command reference:** [Arcam AVR5/AVR10/AVR20/AVR30/AV40 serial and IP protocol](pdf/arcam-avr5-10-20-30-av40-rs232-ip-protocol.pdf) (SH289E, 7 Oct 2021, [original](https://www.arcam.co.uk/ugc/tor/avr5/Custom%20Installation%20Notes/RS232_5_10_20_30_40_SH289E_E_07Oct21.pdf)). AudioControl doesn't publish its own copy. Its product pages have an Excel automation table instead. The Concert XR uses the same platform and framing, and the codes that this plugin has verified on an XR-8S match this document: power `0x00`, RC5 `0x08`, volume `0x0D`, current source `0x1D`, and answer code `0x85`. The document also has the RC5 code set, AMX Duet discovery, and a note that an RC5 command usually triggers an extra status message.
+- **Family framing:** Related Harman/Arcam-class receivers use the same `0x21 … 0x0D` layout for requests and responses. Many of the command codes below come from the documents for that family, and you **must verify them on a Concert XR** before you ship a new HomeKit feature.
 - **Checked against SH289E:** every source query code and every RC5 code in `src/api/sources.ts`, the discrete power codes for both zones, the power and mute status data, and the RC5 table below.
-- Rows marked **Verified** have been exercised against Concert hardware in this plugin (power, volume, and source — the paths HomeKit uses today). Rows marked **Family** come from the shared framing family and still need Concert XR confirmation before relying on them in production.
+- Rows marked **Verified** have been used with real Concert hardware in this plugin. Those are power, volume, and source, which is all that HomeKit uses today. Rows marked **Family** come from the shared framing family. Confirm them on a Concert XR before you rely on them in production.
 
 ## Transport
 
 | Item | Value |
 |------|--------|
-| Framing | Identical over RS232 and TCP |
+| Framing | The same over RS232 and TCP |
 | IP port | `50000` |
-| Receiver setup | **Control → IP**; **Standby Mode → IP and HDMI ON** so the unit answers while in standby |
+| Receiver setup | **Control → IP**, and **Standby Mode → IP and HDMI ON**, so that the unit answers while it's in standby |
 
-This plugin keeps **one TCP connection** and sends each command on it. Replies normally arrive in about 130 ms. The receiver drops about one request in a hundred without replying, and a resend on the same connection is answered normally. So the plugin sends a request again if it gets no reply after 1 second. The socket stays open until the receiver closes it or nothing answers for 5 seconds; the next command connects again.
+This plugin keeps **one TCP connection** open and sends every command on it. Replies normally arrive in about 130 ms. The receiver drops about one request in a hundred without replying, but it answers normally when the same request is sent again on the same connection. So if there's no reply after 1 second, the plugin sends the request again. The socket stays open until the receiver closes it, or until nothing answers for 5 seconds. The next command then connects again.
 
-An RC5 acknowledgement echoes the system and command bytes it answers. The plugin accepts an RC5 ack only when those bytes match the request, so the second reply to a resent request cannot confirm a later RC5 command. An ack that carries no data is still accepted.
+An RC5 acknowledgement repeats the system and command bytes that it answers. The plugin only accepts it when those bytes match the request, so that the second reply to a request that was sent twice can't confirm a later RC5 command. An acknowledgement without any data is still accepted.
 
 ## Wire format
 
@@ -49,9 +49,9 @@ An RC5 acknowledgement echoes the system and command bytes it answers. The plugi
 | `0x85` | Invalid command in current state (common in standby) |
 | `0x86` | Incorrect data length |
 
-Many status commands use data `0xF0` as a **query sentinel**.
+With many status commands, you send data `0xF0` to ask for the current state. This page calls that a **query sentinel**.
 
-Codes that do not appear in the catalog below are not part of this page. Treat a gap as unknown, and confirm it against the vendor document before using it.
+If a code isn't in the catalog below, this page doesn't cover it. Treat it as unknown, and check it against the vendor document before you use it.
 
 ## Plugin mapping
 
@@ -60,26 +60,26 @@ Codes that do not appear in the catalog below are not part of this page. Treat a
 | Power query (`0x00`) + RC5 Power On/Off | Implemented | `power` |
 | Volume query/set (`0x0D`) | Implemented | `volumePreset` (On = at configured level) |
 | Source query (`0x1D`) + RC5 source keys | Implemented | `sourcePreset` (On = on configured input) |
-| Mute (`0x0E` / RC5 mute) | Not implemented | — |
-| Video select only (`0x0A`) | Not implemented, and not in SH289E | — (use source preset / RC5) |
-| Tone / trim / balance | Not implemented | — |
-| Tuner / network extras | Not implemented | — |
+| Mute (`0x0E` / RC5 mute) | Not implemented | none |
+| Video select only (`0x0A`) | Not implemented, and not in SH289E | none (use a source preset or RC5) |
+| Tone / trim / balance | Not implemented | none |
+| Tuner / network extras | Not implemented | none |
 
 ## Command catalog
 
-Status: **Impl** = implemented in this plugin; **No** = not implemented (catalog only).
+Status: **Impl** means that this plugin implements it. **No** means that it doesn't, and the command is only listed here.
 
 ### System (`0x00`–`0x09`)
 
 | Cc | Name | Data / notes | Status | Provenance |
 |----|------|--------------|--------|------------|
-| `0x00` | Power state | Query `0xF0`; status `0x00` standby / `0x01` on. Direct set may be ignored — use RC5. | Impl (query) | Verified |
+| `0x00` | Power state | Query `0xF0`; status `0x00` standby / `0x01` on. The receiver may ignore a direct set, so use RC5. | Impl (query) | Verified |
 | `0x01` | Display brightness | Query `0xF0` | No | Family |
 | `0x02` | Headphones connected | Query `0xF0` | No | Family |
 | `0x03` | FM programme type | Query `0xF0` | No | Family |
 | `0x04` | Software version | Subsystem `0xF0`–`0xF5` | No | Family |
-| `0x05` | Factory defaults | `0xAA 0xAA`. Do not expose this in HomeKit. It can wipe the receiver | No | Family |
-| `0x06` | Save/restore secure settings | Op + PIN. Do not expose this in HomeKit | No | Family |
+| `0x05` | Factory defaults | `0xAA 0xAA`. Don't offer this in HomeKit. It can wipe the receiver | No | Family |
+| `0x06` | Save/restore secure settings | Op + PIN. Don't offer this in HomeKit | No | Family |
 | `0x08` | Simulate RC5 IR | `system`, `command` (2 data bytes) | Impl (power on/off + source select) | Verified |
 | `0x09` | Display information type | Mode / query `0xF0` | No | Family |
 
@@ -87,7 +87,7 @@ Status: **Impl** = implemented in this plugin; **No** = not implemented (catalog
 
 | Cc | Name | Data / notes | Status | Provenance |
 |----|------|--------------|--------|------------|
-| `0x0A` | Video selection | `0x00` BD … `0x06` STB; `0xF0` query. Not in SH289E; confirm against another vendor table before use | No | Unverified |
+| `0x0A` | Video selection | `0x00` BD … `0x06` STB; `0xF0` query. It's not in SH289E, so check it against another vendor table before you use it | No | Unverified |
 | `0x0B` | Analogue / digital / HDMI audio | `0x00`/`0x01`/`0x02`; `0xF0` query | No | Family |
 | `0x0C` | IMAX Enhanced | Auto/On/Off / query | No | Family |
 | `0x1D` | Current source | Query `0xF0`; status `0x01` CD, `0x02` BD, `0x03` AV, `0x04` SAT, `0x05` PVR, `0x06` UHD, `0x08` AUX, `0x09` DISPLAY, `0x0B` FM, `0x0C` DAB, `0x0E` NET, `0x10` STB, `0x11` GAME, `0x12` BT; `0x00` = Follow Z1 (client resolves via Zone 1 query) | Impl (query) | Verified |
@@ -123,7 +123,7 @@ Status: **Impl** = implemented in this plugin; **No** = not implemented (catalog
 | `0x3B` | Balance | Set/query | No | Family |
 | other `0x35`–`0x41` | Trims / sync / sub, etc. | See official protocol PDF | No | Family |
 
-Exact encodings for signed dB values differ by command; use the vendor table when implementing.
+Each command encodes signed dB values in its own way, so use the vendor table when you implement one.
 
 ## Simulate RC5 (`0x08`)
 
@@ -136,7 +136,7 @@ Request data: `[system, command]`.
 
 ### Common RC5 commands
 
-Zone 1 uses system `0x10` and Zone 2 uses system `0x17`. Only Power On and Power Off use the same command byte in both zones; every other Zone 2 function has its own code. SH289E marks the Zone 2 codes "not AVR5, AVR10".
+Zone 1 uses system `0x10` and Zone 2 uses system `0x17`. Only Power On and Power Off use the same command byte in both zones. Every other Zone 2 function has its own code. SH289E marks the Zone 2 codes "not AVR5, AVR10".
 
 | Function | Zone 1 (`0x10`) | Zone 2 (`0x17`) | Status |
 |----------|-----------------|-----------------|--------|
@@ -150,7 +150,7 @@ Zone 1 uses system `0x10` and Zone 2 uses system `0x17`. Only Power On and Power
 | **Power Off (discrete)** | **`0x7C`** | **`0x7C`** | **Impl** |
 | **Source: CD** | **`0x76`** | **`0x06`** | **Impl** |
 
-HomeKit inputs. `src/api/sources.ts` must match this table. Full vendor tables remain in the official AudioControl / family protocol docs.
+These are the HomeKit inputs. `src/api/sources.ts` must match this table. For the full vendor tables, see the official AudioControl and family protocol documents.
 
 | Input | Query `0x1D` | RC5 Zone 1 | RC5 Zone 2 | Status |
 |-------|--------------|------------|------------|--------|
@@ -177,7 +177,7 @@ Power query (zone 1):
 21 01 00 01 F0 0D
 ```
 
-Power query response, zone 1, powered on. The byte after the command is the answer code (`0x00` = OK), then the data length, then the status (`0x01` = on, `0x00` = standby):
+Power query response, zone 1, powered on. After the command byte, you see the answer code (`0x00` = OK), then the data length, then the status (`0x01` = on, `0x00` = standby):
 
 ```text
 21 01 00 00 01 01 0D
@@ -215,11 +215,11 @@ RC5 Source CD (zone 1):
 
 ## Extending the plugin
 
-1. Confirm the command against the official protocol doc and a live XR unit. Try the query first. Debug logging prints the frames, and they contain no secrets. Do not add factory defaults (`0x05`) or PIN save/restore (`0x06`) as HomeKit accessories.
-2. Add builders/parsers in `src/api/protocol.ts`.
-3. Expose methods on `ConcertClient`.
-4. Add a HomeKit handler under `src/devices/` and a new `accessories[].type` (schema + validators).
-5. Update this file’s **Plugin mapping** and catalog **Status** columns.
+1. Check the command against the official protocol document and on a real XR unit. Try the query first. The debug log shows the frames, and there are no secrets in them. Don't add factory defaults (`0x05`) or PIN save/restore (`0x06`) as HomeKit accessories.
+2. Add builders and parsers in `src/api/protocol.ts`.
+3. Add methods to `ConcertClient`.
+4. Add a HomeKit handler under `src/devices/` and a new `accessories[].type`, in the schema and in the validators.
+5. Update the **Plugin mapping** and the **Status** columns of the catalog on this page.
 6. Add unit tests.
 
-See [DEVELOPMENT.md](../DEVELOPMENT.md).
+[DEVELOPMENT.md](../DEVELOPMENT.md) has more about how the code works.

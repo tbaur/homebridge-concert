@@ -1,13 +1,13 @@
 ---
 name: Bug Report
-about: Report a bug to help us improve
+about: Something doesn't work the way it should
 title: '[Bug] '
 labels: bug
 assignees: ''
 ---
 
 ## Description
-A clear description of what the bug is.
+What's going wrong?
 
 ## Environment
 
@@ -15,8 +15,8 @@ A clear description of what the bug is.
 - **Homebridge version**: 
 - **Node.js version**: 
 - **Operating system**: 
-- **Receiver model**: e.g. Concert XR-8S
-- **Receiver setup**: Control setting, and Standby Mode
+- **Receiver model**: such as Concert XR-8S
+- **Receiver setup**: what Control and Standby Mode are set to
 - **Switch type**: power / volume preset / source preset
 - **Zone**: 1 or 2
 
@@ -27,10 +27,10 @@ A clear description of what the bug is.
 3. 
 
 ## Expected Behavior
-What you expected to happen.
+What did you expect to happen?
 
 ## Actual Behavior
-What actually happened.
+What happened instead?
 
 ## Logs
 
@@ -38,18 +38,18 @@ What actually happened.
 <summary>Click to expand logs</summary>
 
 ```
-Paste relevant logs here
+Paste the log here
 ```
 
 </details>
 
 ## Configuration
 
-Paste the Concert platform block with the host replaced by `198.51.100.50`.
+Paste your Concert platform block, with the host replaced by `198.51.100.50`.
 
 ```
 Paste the Concert platform block here. Replace the host with 198.51.100.50.
 ```
 
 ## Additional Context
-Any other context about the problem.
+Anything else that could help.

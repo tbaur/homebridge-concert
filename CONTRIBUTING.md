@@ -1,10 +1,10 @@
 # Contributing to homebridge-concert
 
-Thank you for your interest in contributing! This guide will help you get started.
+Thanks for helping out. This page gets you started.
 
 ## Getting Started
 
-You need **Node.js 22, 24, or 26** (the version range the plugin declares in `engines`). CI runs the test suite on Node 22, 24, and 26, so anything you land must pass on all three.
+You need **Node.js 22, 24, or 26**, which is the range that the plugin declares in `engines`. CI runs the tests on Node 22, 24, and 26, so your change has to pass on all three.
 
 1. Fork the repository
 2. Clone your fork:
@@ -16,7 +16,7 @@ You need **Node.js 22, 24, or 26** (the version range the plugin declares in `en
    ```bash
    npm install
    ```
-4. To try the plugin against a receiver, see [Run it in Homebridge](DEVELOPMENT.md#run-it-in-homebridge).
+4. If you want to try the plugin with a receiver, see [Run it in Homebridge](DEVELOPMENT.md#run-it-in-homebridge).
 
 ## Development Workflow
 
@@ -31,27 +31,27 @@ npx tsc --noEmit -p tsconfig.test.json  # src + tests
 
 ### Code Style
 
-- Use `const`/`let`, never `var`
-- Use async/await over raw Promises
-- Add JSDoc comments for public functions
-- Follow existing code patterns
+- Use `const` or `let`, never `var`
+- Use async/await instead of raw Promises
+- Add JSDoc comments to public functions
+- Write code that looks like the code around it
 
 ### Making Changes
 
-1. Create a branch named `<type>/<short-description>`, using the same type as the PR title:
+1. Create a branch named `<type>/<short-description>`, with the same type as the PR title:
    ```bash
    git checkout -b feat/mute-switch
    ```
-2. Make your changes
-3. Add/update tests
-4. Ensure all tests pass: `npm test` (coverage must stay >= 80%)
-5. Ensure linting passes: `npm run lint`
-6. Rebuild and commit the compiled output: `npm run build`, then commit any changes under `dist/`. `dist/` is intentionally tracked in git so installing from a git URL works, and CI fails if it drifts from `src/`.
-7. Commit with a descriptive message
+2. Make your change
+3. Add or update tests
+4. Make sure that all tests pass: `npm test` (coverage has to stay at 80% or higher)
+5. Make sure that the linter passes: `npm run lint`
+6. Rebuild with `npm run build`, then commit any changes under `dist/`. `dist/` is in git on purpose, so that people can install from a git URL. CI fails if it doesn't match `src/`.
+7. Commit with a message that says what you changed
 
 ### Commit Messages
 
-Follow [Conventional Commits](https://www.conventionalcommits.org). PR titles drive automated releases via release-please, so use prefixes like:
+Use [Conventional Commits](https://www.conventionalcommits.org). release-please makes the releases from the PR titles, so start yours with one of these prefixes:
 
 - `feat:` - New feature (minor release)
 - `fix:` - Bug fix (patch release)
@@ -62,56 +62,56 @@ Follow [Conventional Commits](https://www.conventionalcommits.org). PR titles dr
 - `chore:` - Tooling and dependencies
 - `ci:` - Workflow changes
 
-Only `feat:`, `fix:` and `perf:` release. A `!` after the type, or a `BREAKING CHANGE:` footer, releases a major version.
+Only `feat:`, `fix:` and `perf:` make a release. If you add a `!` after the type, or a `BREAKING CHANGE:` footer, it's a major release.
 
 Example: `feat: add a mute switch`
 
-The PR title is the changelog entry. Squash merge makes that title the commit release-please reads. See [RELEASING.md](RELEASING.md).
+Your PR is squashed into one commit, and its title becomes the commit message. release-please reads that message and uses it as the changelog entry. See [RELEASING.md](RELEASING.md).
 
 ## Pull Request Process
 
-1. Update documentation if needed
-2. Ensure CI passes (tests, linting)
-3. Request review from maintainers
+1. Update the docs, if your change needs it
+2. Make sure that CI passes (tests and linting)
+3. Ask a maintainer for a review
 
-> `CHANGELOG.md` is generated automatically by release-please from your Conventional Commit / PR titles — do not edit it by hand. See [RELEASING.md](RELEASING.md).
+> release-please writes `CHANGELOG.md` from the Conventional Commit and PR titles, so don't edit it by hand. See [RELEASING.md](RELEASING.md).
 
 ### PR Checklist
 
-- [ ] Tests added/updated
-- [ ] Linting passes
-- [ ] `dist/` rebuilt and committed (`npm run build`)
-- [ ] Documentation updated
-- [ ] PR title is a Conventional Commit, because squash merge makes it the changelog entry
+- [ ] I added or updated tests
+- [ ] The linter passes
+- [ ] I rebuilt `dist/` and committed it (`npm run build`)
+- [ ] I updated the docs
+- [ ] The PR title is a Conventional Commit, because the squash merge makes it the changelog entry
 
 ## Adding Device Support
 
-See [DEVELOPMENT.md](DEVELOPMENT.md#adding-new-capabilities) for details on adding accessory types and protocol capabilities beyond the current power, volume-preset, and source-preset switches.
+Right now, the plugin has switches for power, volume presets, and source presets. [DEVELOPMENT.md](DEVELOPMENT.md#adding-new-capabilities) explains how to add more accessory types and more of the protocol.
 
 ## Reporting Bugs
 
-Use the GitHub issue template. Include:
-- Homebridge version
-- Plugin version
-- Node.js version
-- Receiver model, and whether Control is IP and Standby Mode is IP and HDMI ON
-- Which switch (power, volume preset, or source preset) and which zone
-- The Concert platform block, with the host replaced by `198.51.100.50`
-- Steps to reproduce
-- Expected vs actual behavior
-- Relevant logs
+Please use the GitHub issue template, and include:
+- Your Homebridge version
+- The plugin version
+- Your Node.js version
+- Your receiver model, and whether Control is IP and Standby Mode is IP and HDMI ON
+- Which switch has the problem (power, volume preset, or source preset), and which zone it's for
+- Your Concert platform block, with the host replaced by `198.51.100.50`
+- How to reproduce the problem
+- What you expected, and what happened instead
+- The log lines that belong to the problem
 
 ## Feature Requests
 
-Open an issue with:
-- Clear description of the feature
-- Use case / why it's needed
-- Any implementation ideas
+Open an issue, and tell us:
+- What the feature should do
+- What you'd use it for, and why you need it
+- How you'd build it, if you have an idea
 
 ## Questions?
 
-Check [existing issues](https://github.com/tbaur/homebridge-concert/issues) first, and open a new one if your question is not already covered.
+Look through the [existing issues](https://github.com/tbaur/homebridge-concert/issues) first. If your question isn't there, open a new one.
 
 ---
 
-Thank you for contributing! 🎉
+Thanks for contributing.
